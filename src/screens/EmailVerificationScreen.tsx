@@ -5,7 +5,6 @@ import {
   StyleSheet,
   TouchableOpacity,
   ActivityIndicator,
-  Alert,
   Platform,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -14,6 +13,7 @@ import * as Linking from 'expo-linking';
 import { RootStackParamList } from '../navigation/types';
 import { Spacing, BorderRadius, Typography, Shadows } from '../constants/theme';
 import { useTheme } from '../context/ThemeContext';
+import { useDialog } from '../context/DialogContext';
 import { auth } from '../config/firebase';
 import { resendVerificationEmail, checkEmailVerified } from '../services/authService';
 import { setUserEmailVerifiedInFirestore } from '../services/firestoreService';
@@ -22,6 +22,7 @@ type Props = NativeStackScreenProps<RootStackParamList, 'EmailVerification'>;
 
 export default function EmailVerificationScreen({ navigation, route }: Props) {
   const { colors } = useTheme();
+  const dialog = useDialog();
   const email = route.params?.email || 'user@example.com';
   const [loading, setLoading] = useState(false);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
@@ -75,11 +76,11 @@ export default function EmailVerificationScreen({ navigation, route }: Props) {
       if (e.code === 'auth/too-many-requests') {
         setStatusMessage('Too many requests. Please wait a few minutes before trying again.');
         setTimer(120); // Force a longer wait if Firebase is already throttling
-        Alert.alert('Too Many Requests', 'Firebase has temporarily blocked email requests due to too many attempts. Please wait 2 minutes.');
+        dialog.showWarning('Too Many Requests', 'Firebase has temporarily blocked email requests due to too many attempts. Please wait 2 minutes.');
       } else {
         const errorMessage = e.message || 'Failed to resend email. Please try again later.';
         setStatusMessage(errorMessage);
-        Alert.alert('Error', errorMessage);
+        dialog.showError('Error', errorMessage);
       }
     }
   };
@@ -88,7 +89,7 @@ export default function EmailVerificationScreen({ navigation, route }: Props) {
     try {
       await Linking.openURL('mailto:');
     } catch (error) {
-      Alert.alert('Error', 'Could not open email app. Please open it manually.');
+      dialog.showError('Error', 'Could not open email app. Please open it manually.');
     }
   };
 

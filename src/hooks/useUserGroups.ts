@@ -11,12 +11,17 @@ export function useUserGroups() {
   const [allGroups, setAllGroups] = useState<GroupData[]>([]);
   const [groupBalances, setGroupBalances] = useState<Record<string, number>>({});
   const [loading, setLoading] = useState(true);
+  const [balancesLoading, setBalancesLoading] = useState(true);
 
   useEffect(() => {
     if (!currentUser?.uid) {
       setLoading(false);
+      setBalancesLoading(false);
       return;
     }
+
+    setLoading(true);
+    setBalancesLoading(true);
 
     const unsubGroups = subscribeToUserGroups(currentUser.uid, (groupList) => {
       setAllGroups(groupList);
@@ -25,6 +30,7 @@ export function useUserGroups() {
 
     const unsubGroupBalances = subscribeUserGroupBalances(currentUser.uid, (balances) => {
       setGroupBalances(balances);
+      setBalancesLoading(false);
     });
 
     return () => {
@@ -52,6 +58,7 @@ export function useUserGroups() {
     allGroups,
     groupBalances,
     loading,
+    balancesLoading,
     refreshGroups,
     currentUser,
   };

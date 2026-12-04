@@ -26,6 +26,7 @@ import {
   formatLocalDateToYMD,
 } from '../utils/dateUtils';
 import { formatCurrency } from './currencyService';
+import { getEffectivePayers } from './debtSimplifier';
 
 // ============================================================================
 // Types & Interfaces
@@ -410,7 +411,8 @@ export function buildPersonalReportData(
 
     const effectiveSplits = getEffectiveSplitDetails(exp, group);
     const amount = Number(exp.amount) || 0;
-    const paidByMe = exp.paidBy === currentUid ? amount : 0;
+    const payers = getEffectivePayers(exp);
+    const paidByMe = Number(payers[currentUid]) || 0;
     const myShare =
       currentUid && !isExcludedPreJoin && effectiveSplits[currentUid] !== undefined
         ? Number(effectiveSplits[currentUid]) || 0
@@ -590,12 +592,14 @@ export function buildGroupReportData(
     categoryTotals.set(catKey, (categoryTotals.get(catKey) || 0) + amt);
 
     // Track payer
-    if (exp.paidBy) {
-      if (!memberStats.has(exp.paidBy)) {
-        memberStats.set(exp.paidBy, { paid: 0, share: 0, sent: 0, received: 0 });
+    const payers = getEffectivePayers(exp);
+    Object.entries(payers).forEach(([pUid, paidAmt]) => {
+      if (!pUid || paidAmt <= 0) return;
+      if (!memberStats.has(pUid)) {
+        memberStats.set(pUid, { paid: 0, share: 0, sent: 0, received: 0 });
       }
-      memberStats.get(exp.paidBy)!.paid += amt;
-    }
+      memberStats.get(pUid)!.paid += Number(paidAmt) || 0;
+    });
 
     // Track splits
     const effectiveSplits = getEffectiveSplitDetails(exp, group);
@@ -612,14 +616,20 @@ export function buildGroupReportData(
     });
 
     const d = parseFirestoreDate(exp.createdAt, exp.date);
-    const payerProfile = usersMap.get(exp.paidBy) || groupMembers.find((m) => m.uid === exp.paidBy);
+    const payerEntries = Object.entries(payers).filter(([, v]) => v > 0);
+    const paidByNameLabel =
+      payerEntries.length > 1
+        ? payerEntries
+            .map(([pUid]) => (usersMap.get(pUid) || groupMembers.find((m) => m.uid === pUid))?.name || 'Member')
+            .join(' & ')
+        : (usersMap.get(exp.paidBy) || groupMembers.find((m) => m.uid === exp.paidBy))?.name || 'Member';
 
     expenseRows.push({
       id: exp.expenseId || (exp as any).id || '',
       date: formatLocalDateToYMD(d),
       title: exp.title || (exp as any).description || 'Untitled Expense',
       category: normalizeCategoryName(exp.category),
-      paidByName: payerProfile?.name || 'Member',
+      paidByName: paidByNameLabel,
       totalAmount: amt,
       participantsCount: Object.keys(effectiveSplits).length,
       participantsSummary: participantNames.join(', '),

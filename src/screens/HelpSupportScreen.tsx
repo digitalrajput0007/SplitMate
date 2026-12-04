@@ -6,7 +6,6 @@ import {
   TouchableOpacity,
   ScrollView,
   Linking,
-  Alert,
   StatusBar as RNStatusBar,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -15,6 +14,7 @@ import { MaterialIcons } from '@expo/vector-icons';
 import { RootStackParamList } from '../navigation/types';
 import { Colors, Spacing, BorderRadius, Typography, Shadows } from '../constants/theme';
 import { useTheme } from '../context/ThemeContext';
+import { useDialog } from '../context/DialogContext';
 
 type Props = NativeStackScreenProps<RootStackParamList, 'HelpSupport'>;
 
@@ -39,12 +39,13 @@ const FAQS = [
 
 export default function HelpSupportScreen({ navigation }: Props) {
   const { colors, isDark } = useTheme();
+  const dialog = useDialog();
   const [expandedIndex, setExpandedIndex] = useState<number | null>(0);
 
   const handleContactSupport = () => {
     const emailUrl = 'mailto:support@fyndralabs.com?subject=SplitMate%20Support%20Inquiry';
     Linking.openURL(emailUrl).catch(() => {
-      Alert.alert(
+      dialog.showAlert(
         'Contact Support',
         'Please send your feedback or support inquiry to:\n\nsupport@fyndralabs.com'
       );

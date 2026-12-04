@@ -10,6 +10,7 @@ interface BalanceCardProps {
   totalBalance: number;
   youAreOwed: number;
   youOwe: number;
+  loading?: boolean;
   onSettlePress?: () => void;
   onWalletPress?: () => void;
 }
@@ -18,6 +19,7 @@ export function BalanceCard({
   totalBalance,
   youAreOwed,
   youOwe,
+  loading = false,
   onSettlePress,
   onWalletPress,
 }: BalanceCardProps) {
@@ -65,22 +67,30 @@ export function BalanceCard({
 
       {/* Primary Amount Display */}
       <View style={styles.amountContainer}>
-        <Text style={styles.amountValue}>
-          {totalBalance === 0
-            ? formatCurrency(0)
-            : totalBalance > 0
-            ? `+${formatCurrency(totalBalance)}`
-            : `-${formatCurrency(Math.abs(totalBalance))}`}
-        </Text>
+        {loading ? (
+          <View style={styles.skeletonMain} />
+        ) : (
+          <Text style={styles.amountValue}>
+            {totalBalance === 0
+              ? formatCurrency(0)
+              : totalBalance > 0
+              ? `+${formatCurrency(totalBalance)}`
+              : `-${formatCurrency(Math.abs(totalBalance))}`}
+          </Text>
+        )}
       </View>
 
-      <Text style={styles.statusDescription}>
-        {isPositive
-          ? 'Overall you are owed money'
-          : isNegative
-          ? 'Overall you owe money'
-          : 'All settled up! No debts pending'}
-      </Text>
+      {loading ? (
+        <View style={styles.skeletonSub} />
+      ) : (
+        <Text style={styles.statusDescription}>
+          {isPositive
+            ? 'Overall you are owed money'
+            : isNegative
+            ? 'Overall you owe money'
+            : 'All settled up! No debts pending'}
+        </Text>
+      )}
 
       {/* Breakdown Row */}
       <View style={styles.breakdownRow}>
@@ -89,7 +99,11 @@ export function BalanceCard({
           <View style={[styles.dotIndicator, { backgroundColor: '#4ADE80' }]} />
           <View>
             <Text style={styles.breakdownLabel}>You are owed</Text>
-            <Text style={styles.breakdownPositive}>{formatCurrency(youAreOwed)}</Text>
+            {loading ? (
+              <View style={styles.skeletonBreakdown} />
+            ) : (
+              <Text style={styles.breakdownPositive}>{formatCurrency(youAreOwed)}</Text>
+            )}
           </View>
         </View>
 
@@ -100,7 +114,11 @@ export function BalanceCard({
           <View style={[styles.dotIndicator, { backgroundColor: '#F87171' }]} />
           <View>
             <Text style={styles.breakdownLabel}>You owe</Text>
-            <Text style={styles.breakdownNegative}>{formatCurrency(youOwe)}</Text>
+            {loading ? (
+              <View style={styles.skeletonBreakdown} />
+            ) : (
+              <Text style={styles.breakdownNegative}>{formatCurrency(youOwe)}</Text>
+            )}
           </View>
         </View>
       </View>
@@ -235,5 +253,27 @@ const styles = StyleSheet.create({
     color: '#0369A1',
     fontFamily: Typography.fontFamilyBold,
     fontSize: 14,
+  },
+  skeletonMain: {
+    width: 150,
+    height: 38,
+    borderRadius: BorderRadius.md,
+    backgroundColor: 'rgba(255, 255, 255, 0.22)',
+    marginVertical: 3,
+  },
+  skeletonSub: {
+    width: 190,
+    height: 15,
+    borderRadius: BorderRadius.sm,
+    backgroundColor: 'rgba(255, 255, 255, 0.18)',
+    marginTop: 4,
+    marginBottom: Spacing.md,
+  },
+  skeletonBreakdown: {
+    width: 68,
+    height: 16,
+    borderRadius: BorderRadius.sm,
+    backgroundColor: 'rgba(255, 255, 255, 0.22)',
+    marginTop: 3,
   },
 });

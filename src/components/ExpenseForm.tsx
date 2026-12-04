@@ -7,16 +7,18 @@ import {
   TouchableOpacity,
   TextInput,
   ActivityIndicator,
-  Alert,
   Platform,
 } from 'react-native';
 import { MaterialIcons } from '@expo/vector-icons';
 import DateTimePicker from '@react-native-community/datetimepicker';
 import { Colors, Spacing, BorderRadius, Typography, Shadows } from '../theme';
 import { useTheme } from '../context/ThemeContext';
+import { useDialog } from '../context/DialogContext';
+import { triggerLightHaptic } from '../utils/haptics';
 import { formatCurrency } from '../services/currencyService';
 import { Image } from 'react-native';
 import { SmartImage } from './SmartImage';
+import type { ScannedExpensePatch } from './ReceiptScannerModal';
 import { ImagePreviewModal } from './ImagePreviewModal';
 import { Switch } from 'react-native';
 import { getExpenseBillingMonth, getCurrentBillingMonth } from '../utils/dateUtils';
@@ -32,8 +34,10 @@ export interface ExpenseFormData {
   title: string;
   amount: number;
   paidBy: string;
-  splitType: 'equal' | 'exact' | 'percentage';
+  paidByDetails?: Record<string, number>;
+  splitType: 'equal' | 'exact' | 'percentage' | 'shares';
   splitDetails: Record<string, number>;
+  splitShares?: Record<string, number>;
   category: string;
   date?: string;
   billingMonth?: string; // 'YYYY-MM'
@@ -55,6 +59,9 @@ interface ExpenseFormProps {
   initialBillingMonth?: string;
   onPickReceipt: () => void;
   onRemoveReceipt: () => void;
+  onScanReceipt?: () => void;
+  isScanningReceipt?: boolean;
+  scannedReceiptPatch?: ScannedExpensePatch | null;
   onSubmit: (data: ExpenseFormData) => void;
   submitting?: boolean;
   submitLabel?: string;
@@ -65,8 +72,9 @@ interface ExpenseFormProps {
 export const CATEGORIES = ['🍕 Food', '🚕 Travel', '🏠 Rent', '🎬 Fun', '🛒 Shopping', '💊 Health', '📦 Other'];
 const SPLIT_TYPES = [
   { id: 'equal', label: 'Equal' },
-  { id: 'exact', label: 'By Amount' },
+  { id: 'exact', label: 'Amount' },
   { id: 'percentage', label: 'By %' },
+  { id: 'shares', label: 'Shares' },
 ] as const;
 
 export default function ExpenseForm({
@@ -75,6 +83,9 @@ export default function ExpenseForm({
   initialBillingMonth,
   onPickReceipt,
   onRemoveReceipt,
+  onScanReceipt,
+  isScanningReceipt = false,
+  scannedReceiptPatch = null,
   onSubmit,
   submitting = false,
   submitLabel = 'Save Expense',
@@ -82,6 +93,7 @@ export default function ExpenseForm({
   progress = 0,
 }: ExpenseFormProps) {
   const { colors } = useTheme();
+  const dialog = useDialog();
 
   const formatAmountForDisplay = (text: string) => {
     if (!text) return '';
@@ -155,8 +167,28 @@ export default function ExpenseForm({
   };
 
   const [selectedCategory, setSelectedCategory] = useState(initialData?.category || '🍕 Food');
-  const [splitType, setSplitType] = useState<'equal' | 'exact' | 'percentage'>(initialData?.splitType || 'equal');
+  const [splitType, setSplitType] = useState<'equal' | 'exact' | 'percentage' | 'shares'>(initialData?.splitType || 'equal');
   const [paidByUserId, setPaidByUserId] = useState<string>(initialData?.paidBy || members[0]?.uid || '');
+  const [isMultiPayer, setIsMultiPayer] = useState<boolean>(() => {
+    if (!initialData?.paidByDetails) return false;
+    return Object.values(initialData.paidByDetails).filter((v) => v > 0).length > 1;
+  });
+  const [customPaidAmounts, setCustomPaidAmounts] = useState<Record<string, string>>(() => {
+    if (initialData?.paidByDetails) {
+      return Object.fromEntries(
+        Object.entries(initialData.paidByDetails)
+          .filter(([, v]) => v > 0)
+          .map(([k, v]) => [k, v.toFixed(2).replace(/\.00$/, '')])
+      );
+    }
+    return {};
+  });
+  const [paidManuallyEdited, setPaidManuallyEdited] = useState<Set<string>>(() => {
+    if (initialData?.paidByDetails) {
+      return new Set(Object.keys(initialData.paidByDetails));
+    }
+    return new Set();
+  });
 
   const getInitialDate = (): Date => {
     if (initialData?.date) {
@@ -202,6 +234,106 @@ export default function ExpenseForm({
     }
     return {};
   });
+
+  const [selectedEqualMap, setSelectedEqualMap] = useState<Record<string, boolean>>(() => {
+    const map: Record<string, boolean> = {};
+    const hasInitialEqual =
+      initialData?.splitType === 'equal' &&
+      initialData.splitDetails &&
+      Object.keys(initialData.splitDetails).length > 0 &&
+      Object.values(initialData.splitDetails).some((v) => v > 0);
+
+    members.forEach((m) => {
+      map[m.uid] = hasInitialEqual ? (initialData!.splitDetails![m.uid] || 0) > 0 : true;
+    });
+    return map;
+  });
+
+  const [customShares, setCustomShares] = useState<Record<string, string>>(() => {
+    const map: Record<string, string> = {};
+    if (initialData?.splitType === 'shares' && initialData.splitShares) {
+      members.forEach((m) => {
+        const s = initialData.splitShares?.[m.uid];
+        map[m.uid] = s !== undefined ? String(s) : '0';
+      });
+    } else if (initialData?.splitType === 'shares' && initialData.splitDetails) {
+      const positiveVals = Object.values(initialData.splitDetails).filter((v) => v > 0);
+      const minVal = positiveVals.length > 0 ? Math.min(...positiveVals) : 1;
+      members.forEach((m) => {
+        const amt = initialData.splitDetails?.[m.uid] || 0;
+        if (amt <= 0) {
+          map[m.uid] = '0';
+        } else {
+          const ratio = Math.round((amt / minVal) * 100) / 100;
+          map[m.uid] = String(ratio);
+        }
+      });
+    } else {
+      members.forEach((m) => {
+        map[m.uid] = '1';
+      });
+    }
+    return map;
+  });
+
+  useEffect(() => {
+    setSelectedEqualMap((prev) => {
+      let changed = false;
+      const next = { ...prev };
+      members.forEach((m) => {
+        if (!(m.uid in next)) {
+          next[m.uid] = true;
+          changed = true;
+        }
+      });
+      return changed ? next : prev;
+    });
+    setCustomShares((prev) => {
+      let changed = false;
+      const next = { ...prev };
+      members.forEach((m) => {
+        if (!(m.uid in next)) {
+          next[m.uid] = '1';
+          changed = true;
+        }
+      });
+      return changed ? next : prev;
+    });
+  }, [members]);
+
+  const toggleEqualMember = (uid: string) => {
+    triggerLightHaptic();
+    setSelectedEqualMap((prev) => ({
+      ...prev,
+      [uid]: !(prev[uid] ?? true),
+    }));
+  };
+
+  const toggleSelectAllEqual = () => {
+    triggerLightHaptic();
+    const allSelected = members.every((m) => selectedEqualMap[m.uid] ?? true);
+    const next: Record<string, boolean> = {};
+    members.forEach((m) => {
+      next[m.uid] = !allSelected;
+    });
+    setSelectedEqualMap(next);
+  };
+
+  const handleCustomShareChange = (uid: string, val: string) => {
+    const cleanVal = val.replace(/[^0-9.]/g, '');
+    const parts = cleanVal.split('.');
+    if (parts.length > 2) return;
+    setCustomShares((prev) => ({ ...prev, [uid]: cleanVal }));
+  };
+
+  const handleShareStep = (uid: string, delta: number) => {
+    triggerLightHaptic();
+    setCustomShares((prev) => {
+      const current = parseFloat(prev[uid] ?? '1') || 0;
+      const nextVal = Math.max(0, Math.round((current + delta) * 100) / 100);
+      return { ...prev, [uid]: String(nextVal) };
+    });
+  };
   const [manuallyEdited, setManuallyEdited] = useState<Set<string>>(() => {
     if (initialData?.splitDetails && initialData.splitType !== 'equal') {
       return new Set(Object.keys(initialData.splitDetails));
@@ -261,10 +393,88 @@ export default function ExpenseForm({
   };
 
   const parsedAmount = parseFloat(amount) || 0;
-  const numMembers = members.length;
-  const perPersonEqual = parsedAmount > 0 ? parsedAmount / numMembers : 0;
+  const selectedEqualMembers = members.filter((m) => selectedEqualMap[m.uid] ?? true);
+  const numSelectedEqual = selectedEqualMembers.length;
+  const perPersonEqual = parsedAmount > 0 && numSelectedEqual > 0 ? parsedAmount / numSelectedEqual : 0;
+  const totalShares = members.reduce((sum, m) => sum + Math.max(0, parseFloat(customShares[m.uid] || '0') || 0), 0);
+  const totalCustomPaid = members.reduce(
+    (sum, m) => sum + Math.max(0, parseFloat(customPaidAmounts[m.uid] || '0') || 0),
+    0
+  );
 
-  const handleSplitTypeChange = (type: 'equal' | 'exact' | 'percentage') => {
+  useEffect(() => {
+    if (!scannedReceiptPatch) return;
+    if (scannedReceiptPatch.title) {
+      setDescription(scannedReceiptPatch.title);
+    }
+    if (typeof scannedReceiptPatch.amount === 'number' && scannedReceiptPatch.amount > 0) {
+      const amtStr = scannedReceiptPatch.amount.toFixed(2).replace(/\.00$/, '');
+      setAmount(amtStr);
+      setDisplayAmount(formatAmountForDisplay(amtStr));
+    }
+    if (scannedReceiptPatch.category && CATEGORIES.includes(scannedReceiptPatch.category)) {
+      setSelectedCategory(scannedReceiptPatch.category);
+    }
+    if (scannedReceiptPatch.date) {
+      const parsedDate = new Date(scannedReceiptPatch.date);
+      if (!isNaN(parsedDate.getTime())) {
+        setDate(parsedDate);
+      }
+    }
+    if (scannedReceiptPatch.notes !== undefined) {
+      setNotes(scannedReceiptPatch.notes);
+    }
+    if (scannedReceiptPatch.splitType === 'exact' && scannedReceiptPatch.splitDetails) {
+      setSplitType('exact');
+      setCustomAmounts(
+        Object.fromEntries(
+          Object.entries(scannedReceiptPatch.splitDetails).map(([uid, val]) => [
+            uid,
+            val.toFixed(2).replace(/\.00$/, ''),
+          ])
+        )
+      );
+      setManuallyEdited(new Set(Object.keys(scannedReceiptPatch.splitDetails)));
+    } else if (scannedReceiptPatch.splitType === 'equal') {
+      setSplitType('equal');
+    }
+  }, [scannedReceiptPatch?.nonce]);
+
+  const handleToggleMultiPayer = () => {
+    triggerLightHaptic();
+    if (!isMultiPayer) {
+      const hasAnyValue = Object.values(customPaidAmounts).some((v) => (parseFloat(v) || 0) > 0);
+      if (!hasAnyValue && parsedAmount > 0 && paidByUserId) {
+        setCustomPaidAmounts({
+          [paidByUserId]: parsedAmount.toFixed(2).replace(/\.00$/, ''),
+        });
+        setPaidManuallyEdited(new Set([paidByUserId]));
+      }
+      setIsMultiPayer(true);
+    }
+  };
+
+  const handleCustomPaidAmountChange = (uid: string, val: string) => {
+    const cleanVal = val.replace(/[^0-9.]/g, '');
+    const updated = { ...customPaidAmounts, [uid]: cleanVal };
+    const newEdited = new Set(paidManuallyEdited).add(uid);
+    setPaidManuallyEdited(newEdited);
+
+    // Auto-complete remaining amount if exactly one member hasn't been edited yet (useful for 2-payer bills)
+    const notEdited = members.filter((m) => !newEdited.has(m.uid));
+    if (notEdited.length === 1 && cleanVal !== '' && parsedAmount > 0) {
+      const targetUid = notEdited[0].uid;
+      const othersSum = members
+        .filter((m) => m.uid !== targetUid)
+        .reduce((acc, m) => acc + (parseFloat(updated[m.uid] || '0') || 0), 0);
+      const remaining = Math.max(0, parsedAmount - othersSum);
+      updated[targetUid] = remaining.toFixed(2).replace(/\.00$/, '');
+    }
+    setCustomPaidAmounts(updated);
+  };
+
+  const handleSplitTypeChange = (type: 'equal' | 'exact' | 'percentage' | 'shares') => {
+    triggerLightHaptic();
     setSplitType(type);
     setManuallyEdited(new Set());
   };
@@ -273,12 +483,52 @@ export default function ExpenseForm({
     const details: Record<string, number> = {};
 
     if (splitType === 'equal') {
-      const share = Math.floor((parsedAmount / numMembers) * 100) / 100;
-      const remainder = Math.round((parsedAmount - (share * numMembers)) * 100) / 100;
+      if (numSelectedEqual === 0) {
+        dialog.showWarning('Select Members', 'Please select at least one member to split this expense.');
+        return null;
+      }
 
-      members.forEach((m, idx) => {
-        // Distribute remainder to the first person
-        details[m.uid] = idx === 0 ? Math.round((share + remainder) * 100) / 100 : share;
+      const share = Math.floor((parsedAmount / numSelectedEqual) * 100) / 100;
+      const remainder = Math.round((parsedAmount - (share * numSelectedEqual)) * 100) / 100;
+
+      let firstAssigned = false;
+      members.forEach((m) => {
+        const isSelected = selectedEqualMap[m.uid] ?? true;
+        if (!isSelected) {
+          details[m.uid] = 0;
+        } else if (!firstAssigned) {
+          details[m.uid] = Math.round((share + remainder) * 100) / 100;
+          firstAssigned = true;
+        } else {
+          details[m.uid] = share;
+        }
+      });
+      return details;
+    }
+
+    if (splitType === 'shares') {
+      if (totalShares <= 0) {
+        dialog.showWarning('Invalid Shares', 'At least one member must have more than 0 shares.');
+        return null;
+      }
+
+      const activeShareMembers = members.filter((m) => (parseFloat(customShares[m.uid] || '0') || 0) > 0);
+      let runningSum = 0;
+
+      members.forEach((m) => {
+        const memberShareUnits = Math.max(0, parseFloat(customShares[m.uid] || '0') || 0);
+        if (memberShareUnits <= 0) {
+          details[m.uid] = 0;
+          return;
+        }
+        const isLastActive = activeShareMembers[activeShareMembers.length - 1]?.uid === m.uid;
+        if (isLastActive) {
+          details[m.uid] = Math.round((parsedAmount - runningSum) * 100) / 100;
+        } else {
+          const shareAmount = Math.round(((parsedAmount * memberShareUnits) / totalShares) * 100) / 100;
+          details[m.uid] = shareAmount;
+          runningSum = Math.round((runningSum + shareAmount) * 100) / 100;
+        }
       });
       return details;
     }
@@ -291,7 +541,7 @@ export default function ExpenseForm({
         sum += details[m.uid];
       }
       if (Math.abs(sum - parsedAmount) > 0.01) {
-        Alert.alert(
+        dialog.showWarning(
           'Split Amount Mismatch',
           `The sum of individual amounts (${formatCurrency(sum)}) must equal total expense amount (${formatCurrency(parsedAmount)}). Difference: ${formatCurrency(Math.abs(sum - parsedAmount))}`
         );
@@ -320,7 +570,7 @@ export default function ExpenseForm({
       }
 
       if (Math.abs(pctSum - 100) > 0.01) {
-        Alert.alert(
+        dialog.showWarning(
           'Percentage Mismatch',
           `The total percentage shares must add up to 100%. Current sum: ${pctSum.toFixed(1)}%.`
         );
@@ -334,16 +584,57 @@ export default function ExpenseForm({
 
   const handlePressSubmit = () => {
     if (!description.trim()) {
-      Alert.alert('Description Required', 'Please enter an expense description.');
+      dialog.showWarning('Description Required', 'Please enter an expense description.');
       return;
     }
     if (parsedAmount <= 0) {
-      Alert.alert('Invalid Amount', 'Please enter a valid amount greater than 0.');
+      dialog.showWarning('Invalid Amount', 'Please enter a valid amount greater than 0.');
       return;
     }
 
     const splitDetails = calculateSplitDetails();
     if (!splitDetails) return;
+
+    let effectivePaidBy = paidByUserId;
+    let effectivePaidByDetails: Record<string, number> | undefined;
+
+    if (isMultiPayer && members.length > 1) {
+      const paidMap: Record<string, number> = {};
+      let paidSum = 0;
+      for (const m of members) {
+        const val = Math.round((parseFloat(customPaidAmounts[m.uid] || '0') || 0) * 100) / 100;
+        if (val > 0) {
+          paidMap[m.uid] = val;
+          paidSum += val;
+        }
+      }
+
+      if (Object.keys(paidMap).length === 0) {
+        dialog.showWarning('Payer Required', 'Please enter how much at least one member paid.');
+        return;
+      }
+
+      if (Math.abs(paidSum - parsedAmount) > 0.01) {
+        dialog.showWarning(
+          'Paid Amount Mismatch',
+          `Total paid (${formatCurrency(paidSum)}) must equal expense amount (${formatCurrency(parsedAmount)}). Difference: ${formatCurrency(Math.abs(paidSum - parsedAmount))}`
+        );
+        return;
+      }
+
+      // Keep largest payer in legacy `paidBy` field for backward compatibility with older app versions
+      const sortedPayers = Object.entries(paidMap).sort((a, b) => b[1] - a[1]);
+      effectivePaidBy = sortedPayers[0][0];
+      if (Object.keys(paidMap).length > 1) {
+        effectivePaidByDetails = paidMap;
+      } else if (initialData?.paidByDetails) {
+        // Switching an edited multi-payer expense down to 1 payer replaces stale paidByDetails
+        effectivePaidByDetails = { [effectivePaidBy]: parsedAmount };
+      }
+    } else if (initialData?.paidByDetails) {
+      // Switching an edited multi-payer expense back to single-payer replaces stale paidByDetails
+      effectivePaidByDetails = { [effectivePaidBy]: parsedAmount };
+    }
 
     const formatDateStr = (d: Date): string => {
       const yyyy = d.getFullYear();
@@ -353,12 +644,21 @@ export default function ExpenseForm({
     };
 
     const resolvedBillingMonth = getExpenseBillingMonth({ date: date.toISOString() });
+    const parsedShareMap: Record<string, number> | undefined =
+      splitType === 'shares'
+        ? Object.fromEntries(
+            members.map((m) => [m.uid, Math.max(0, parseFloat(customShares[m.uid] || '0') || 0)])
+          )
+        : undefined;
+
     const data: ExpenseFormData = {
       title: description.trim(),
       amount: parsedAmount,
-      paidBy: paidByUserId,
+      paidBy: effectivePaidBy,
+      ...(effectivePaidByDetails ? { paidByDetails: effectivePaidByDetails } : {}),
       splitType,
       splitDetails,
+      ...(parsedShareMap ? { splitShares: parsedShareMap } : {}),
       category: selectedCategory,
       date: date.toISOString(),
       billingMonth: resolvedBillingMonth,
@@ -441,10 +741,33 @@ export default function ExpenseForm({
 
       {/* Paid By */}
       <View style={styles.field}>
-        <Text style={[styles.fieldLabel, { color: colors.onSurfaceVariant }]}>Paid by</Text>
+        <View style={styles.breakdownHeaderRow}>
+          <Text style={[styles.fieldLabel, { color: colors.onSurfaceVariant }]}>Paid by</Text>
+          {isMultiPayer && parsedAmount > 0 && (
+            <Text
+              style={[
+                styles.selectAllText,
+                {
+                  color:
+                    Math.abs(totalCustomPaid - parsedAmount) <= 0.01
+                      ? colors.secondary
+                      : totalCustomPaid > parsedAmount
+                      ? colors.error
+                      : colors.primary,
+                },
+              ]}
+            >
+              {Math.abs(totalCustomPaid - parsedAmount) <= 0.01
+                ? 'Balanced'
+                : totalCustomPaid > parsedAmount
+                ? `Over by ${formatCurrency(totalCustomPaid - parsedAmount)}`
+                : `${formatCurrency(parsedAmount - totalCustomPaid)} remaining`}
+            </Text>
+          )}
+        </View>
         <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.chipsRow}>
           {members.map((m) => {
-            const isPaid = paidByUserId === m.uid;
+            const isPaid = !isMultiPayer && paidByUserId === m.uid;
             return (
               <TouchableOpacity
                 key={m.uid}
@@ -453,7 +776,11 @@ export default function ExpenseForm({
                   { backgroundColor: colors.surfaceContainer },
                   isPaid && { backgroundColor: colors.primary }
                 ]}
-                onPress={() => setPaidByUserId(m.uid)}
+                onPress={() => {
+                  triggerLightHaptic();
+                  setIsMultiPayer(false);
+                  setPaidByUserId(m.uid);
+                }}
               >
                 <Text style={[styles.paidChipText, { color: colors.onSurfaceVariant }, isPaid && { color: colors.onPrimary, fontWeight: '600' }]}>
                   {m.name}
@@ -461,7 +788,85 @@ export default function ExpenseForm({
               </TouchableOpacity>
             );
           })}
+          {members.length > 1 && (
+            <TouchableOpacity
+              style={[
+                styles.paidChip,
+                { backgroundColor: colors.surfaceContainer, flexDirection: 'row', alignItems: 'center', gap: 4 },
+                isMultiPayer && { backgroundColor: colors.primary },
+              ]}
+              onPress={handleToggleMultiPayer}
+            >
+              <MaterialIcons
+                name="group"
+                size={15}
+                color={isMultiPayer ? colors.onPrimary : colors.onSurfaceVariant}
+              />
+              <Text
+                style={[
+                  styles.paidChipText,
+                  { color: colors.onSurfaceVariant },
+                  isMultiPayer && { color: colors.onPrimary, fontWeight: '600' },
+                ]}
+              >
+                Multiple
+              </Text>
+            </TouchableOpacity>
+          )}
         </ScrollView>
+
+        {isMultiPayer && members.length > 1 && (
+          <View style={styles.multiPayerList}>
+            {members.map((m) => {
+              const paidVal = parseFloat(customPaidAmounts[m.uid] || '0') || 0;
+              return (
+                <View
+                  key={`payer-${m.uid}`}
+                  style={[
+                    styles.memberRow,
+                    {
+                      backgroundColor: colors.surfaceContainerLowest,
+                      borderColor: paidVal > 0 ? colors.primary + '55' : colors.outlineVariant,
+                    },
+                  ]}
+                >
+                  <View
+                    style={[
+                      styles.memberAvatar,
+                      { backgroundColor: paidVal > 0 ? colors.primaryContainer : colors.surfaceContainer },
+                    ]}
+                  >
+                    <Text
+                      style={[
+                        styles.memberInitial,
+                        { color: paidVal > 0 ? colors.onPrimaryContainer : colors.onSurfaceVariant },
+                      ]}
+                    >
+                      {m.name.charAt(0).toUpperCase()}
+                    </Text>
+                  </View>
+                  <Text style={[styles.memberName, { color: colors.onSurface, flex: 1 }]}>{m.name}</Text>
+                  <View
+                    style={[
+                      styles.customInputBox,
+                      { borderColor: colors.outlineVariant, backgroundColor: colors.surfaceContainerLowest },
+                    ]}
+                  >
+                    <Text style={[styles.customCurrency, { color: colors.onSurfaceVariant }]}>₹</Text>
+                    <TextInput
+                      style={[styles.customInput, { color: colors.onSurface }]}
+                      value={customPaidAmounts[m.uid] || ''}
+                      onChangeText={(val) => handleCustomPaidAmountChange(m.uid, val)}
+                      placeholder="0"
+                      placeholderTextColor={colors.outline}
+                      keyboardType="numeric"
+                    />
+                  </View>
+                </View>
+              );
+            })}
+          </View>
+        )}
       </View>
 
       {/* Split Type */}
@@ -491,10 +896,31 @@ export default function ExpenseForm({
 
       {/* Breakdown */}
       <View style={styles.field}>
-        <Text style={[styles.fieldLabel, { color: colors.onSurfaceVariant }]}>Split Breakdown</Text>
+        <View style={styles.breakdownHeaderRow}>
+          <Text style={[styles.fieldLabel, { color: colors.onSurfaceVariant }]}>Split Breakdown</Text>
+          {splitType === 'equal' && members.length > 0 && (
+            <TouchableOpacity onPress={toggleSelectAllEqual} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
+              <Text style={[styles.selectAllText, { color: colors.primary }]}>
+                {numSelectedEqual === members.length ? `All ${members.length} selected` : `Select All (${numSelectedEqual}/${members.length})`}
+              </Text>
+            </TouchableOpacity>
+          )}
+          {splitType === 'shares' && (
+            <Text style={[styles.selectAllText, { color: colors.onSurfaceVariant }]}>
+              Total: {totalShares} {totalShares === 1 ? 'share' : 'shares'}
+            </Text>
+          )}
+        </View>
         <View style={styles.membersList}>
           {members.map((m) => {
-            let shareText = formatCurrency(perPersonEqual);
+            const isEqualSelected = selectedEqualMap[m.uid] ?? true;
+            const shareUnits = Math.max(0, parseFloat(customShares[m.uid] || '0') || 0);
+            const computedShareAmt =
+              splitType === 'shares' && totalShares > 0 && parsedAmount > 0
+                ? Math.round(((parsedAmount * shareUnits) / totalShares) * 100) / 100
+                : 0;
+
+            let shareText = isEqualSelected ? formatCurrency(perPersonEqual) : 'Excluded';
             if (splitType === 'exact') {
               shareText = formatCurrency(parseFloat(customAmounts[m.uid] || '0'));
             } else if (splitType === 'percentage') {
@@ -503,8 +929,35 @@ export default function ExpenseForm({
               shareText = `${formatCurrency(share)} (${pct}%)`;
             }
 
+            const RowWrapper: any = splitType === 'equal' ? TouchableOpacity : View;
+
             return (
-              <View key={m.uid} style={[styles.memberRow, { backgroundColor: colors.surfaceContainerLowest, borderColor: colors.divider }]}>
+              <RowWrapper
+                key={m.uid}
+                activeOpacity={0.75}
+                onPress={splitType === 'equal' ? () => toggleEqualMember(m.uid) : undefined}
+                style={[
+                  styles.memberRow,
+                  {
+                    backgroundColor: colors.surfaceContainerLowest,
+                    borderColor: splitType === 'equal' && isEqualSelected ? colors.primary + '45' : colors.divider,
+                    opacity: splitType === 'equal' && !isEqualSelected ? 0.58 : 1,
+                  },
+                ]}
+              >
+                {splitType === 'equal' && (
+                  <View
+                    style={[
+                      styles.checkboxBox,
+                      {
+                        borderColor: isEqualSelected ? colors.primary : colors.outline,
+                        backgroundColor: isEqualSelected ? colors.primary : 'transparent',
+                      },
+                    ]}
+                  >
+                    {isEqualSelected && <MaterialIcons name="check" size={14} color={colors.onPrimary} />}
+                  </View>
+                )}
                 <SmartImage
                   uri={m.photoUrl}
                   thumbnailUri={m.photoThumbnailUrl}
@@ -513,7 +966,14 @@ export default function ExpenseForm({
                   fallbackIcon="person"
                   style={styles.memberAvatar}
                 />
-                <Text style={[styles.memberName, { color: colors.onSurface }]}>{m.name}</Text>
+                <View style={{ flex: 1 }}>
+                  <Text style={[styles.memberName, { color: colors.onSurface }]} numberOfLines={1}>{m.name}</Text>
+                  {splitType === 'shares' && (
+                    <Text style={[styles.shareComputedSub, { color: shareUnits > 0 ? colors.primary : colors.outline }]}>
+                      {shareUnits > 0 ? formatCurrency(computedShareAmt) : 'Excluded (₹0)'}
+                    </Text>
+                  )}
+                </View>
 
                 {splitType === 'exact' ? (
                   <View style={[styles.customInputBox, { borderColor: colors.outlineVariant, backgroundColor: colors.surfaceContainerLowest }]}>
@@ -537,10 +997,34 @@ export default function ExpenseForm({
                     />
                     <Text style={[styles.customCurrency, { color: colors.onSurfaceVariant }]}>%</Text>
                   </View>
+                ) : splitType === 'shares' ? (
+                  <View style={styles.sharesStepperRow}>
+                    <TouchableOpacity
+                      style={[styles.stepBtn, { backgroundColor: colors.surfaceContainerLow, borderColor: colors.outlineVariant }]}
+                      onPress={() => handleShareStep(m.uid, -1)}
+                    >
+                      <MaterialIcons name="remove" size={16} color={colors.onSurface} />
+                    </TouchableOpacity>
+                    <TextInput
+                      style={[styles.shareInput, { color: colors.onSurface, borderColor: colors.outlineVariant, backgroundColor: colors.surfaceContainerLowest }]}
+                      value={customShares[m.uid] ?? '1'}
+                      onChangeText={(val) => handleCustomShareChange(m.uid, val)}
+                      keyboardType="numeric"
+                      placeholder="0"
+                    />
+                    <TouchableOpacity
+                      style={[styles.stepBtn, { backgroundColor: colors.primaryContainer, borderColor: colors.primary + '40' }]}
+                      onPress={() => handleShareStep(m.uid, 1)}
+                    >
+                      <MaterialIcons name="add" size={16} color={colors.primary} />
+                    </TouchableOpacity>
+                  </View>
                 ) : (
-                  <Text style={[styles.memberShare, { color: colors.primary }]}>{shareText}</Text>
+                  <Text style={[styles.memberShare, { color: isEqualSelected ? colors.primary : colors.outline }]}>
+                    {shareText}
+                  </Text>
                 )}
-              </View>
+              </RowWrapper>
             );
           })}
         </View>
@@ -585,7 +1069,14 @@ export default function ExpenseForm({
       {/* Receipt */}
       <View style={styles.field}>
         <Text style={[styles.fieldLabel, { color: colors.onSurfaceVariant }]}>Receipt (Optional)</Text>
-        {isUploading ? (
+        {isScanningReceipt ? (
+          <View style={[styles.receiptPlaceholder, { backgroundColor: colors.primaryContainer + '35', borderColor: colors.primary, borderWidth: 1.5 }]}>
+            <ActivityIndicator size="small" color={colors.primary} style={{ marginBottom: 6 }} />
+            <Text style={{ color: colors.primary, fontWeight: '700', ...Typography.labelMd }}>
+              Scanning receipt on device...
+            </Text>
+          </View>
+        ) : isUploading ? (
           <View style={[styles.receiptPlaceholder, { backgroundColor: colors.surfaceContainerLow, borderColor: colors.primary, borderWidth: 1.5, opacity: 0.85 }]}>
             <ActivityIndicator size="small" color={colors.primary} style={{ marginBottom: 6 }} />
             <Text style={{ color: colors.primary, fontWeight: '600', ...Typography.labelMd }}>
@@ -596,19 +1087,73 @@ export default function ExpenseForm({
             </View>
           </View>
         ) : initialData?.receiptUrl ? (
-          <View style={styles.receiptContainer}>
-            <TouchableOpacity onPress={() => setShowImagePreview(true)} activeOpacity={0.9} style={{ flex: 1 }}>
-              <Image source={{ uri: initialData.receiptUrl }} style={styles.receiptPreview} />
-              <View style={[styles.previewBadge, { backgroundColor: 'rgba(0,0,0,0.5)' }]}>
-                <MaterialIcons name="fullscreen" size={16} color="#FFF" />
-                <Text style={styles.previewText}>Preview</Text>
-              </View>
+          <View style={{ gap: Spacing.sm }}>
+            <View style={styles.receiptContainer}>
+              <TouchableOpacity onPress={() => setShowImagePreview(true)} activeOpacity={0.9} style={{ flex: 1 }}>
+                <Image source={{ uri: initialData.receiptUrl }} style={styles.receiptPreview} />
+                <View style={[styles.previewBadge, { backgroundColor: 'rgba(0,0,0,0.5)' }]}>
+                  <MaterialIcons name="fullscreen" size={16} color="#FFF" />
+                  <Text style={styles.previewText}>Preview</Text>
+                </View>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={[styles.removeReceiptBtn, { backgroundColor: colors.error }]}
+                onPress={onRemoveReceipt}
+              >
+                <MaterialIcons name="close" size={16} color="#fff" />
+              </TouchableOpacity>
+            </View>
+            {onScanReceipt && (
+              <TouchableOpacity
+                style={[
+                  styles.aiRescanBtn,
+                  { backgroundColor: colors.primaryContainer, borderColor: colors.primary + '40' },
+                ]}
+                onPress={onScanReceipt}
+                activeOpacity={0.8}
+              >
+                <MaterialIcons name="document-scanner" size={18} color={colors.onPrimaryContainer} />
+                <Text style={{ color: colors.onPrimaryContainer, fontWeight: '700', ...Typography.labelMd }}>
+                  Scan Attached Receipt
+                </Text>
+              </TouchableOpacity>
+            )}
+          </View>
+        ) : onScanReceipt ? (
+          <View style={styles.receiptActionRow}>
+            <TouchableOpacity
+              style={[
+                styles.receiptActionCard,
+                {
+                  backgroundColor: colors.primaryContainer + '55',
+                  borderColor: colors.primary,
+                  borderStyle: 'dashed',
+                },
+              ]}
+              onPress={onScanReceipt}
+              activeOpacity={0.8}
+            >
+              <MaterialIcons name="document-scanner" size={24} color={colors.primary} />
+              <Text style={{ color: colors.primary, marginTop: 4, fontWeight: '700', ...Typography.labelMd }}>
+                Scan Bill (Free)
+              </Text>
             </TouchableOpacity>
             <TouchableOpacity
-              style={[styles.removeReceiptBtn, { backgroundColor: colors.error }]}
-              onPress={onRemoveReceipt}
+              style={[
+                styles.receiptActionCard,
+                {
+                  backgroundColor: colors.surfaceContainerLow,
+                  borderColor: colors.outlineVariant,
+                  borderStyle: 'dashed',
+                },
+              ]}
+              onPress={onPickReceipt}
+              activeOpacity={0.8}
             >
-              <MaterialIcons name="close" size={16} color="#fff" />
+              <MaterialIcons name="photo-camera" size={24} color={colors.onSurfaceVariant} />
+              <Text style={{ color: colors.onSurfaceVariant, marginTop: 4, ...Typography.labelMd }}>
+                Attach Image
+              </Text>
             </TouchableOpacity>
           </View>
         ) : (
@@ -863,8 +1408,54 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   memberInitial: { ...Typography.titleSm, fontWeight: '700' },
-  memberName: { ...Typography.bodyLg, flex: 1 },
+  memberName: { ...Typography.bodyLg },
   memberShare: { ...Typography.titleMd, fontWeight: '700' },
+  breakdownHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+  },
+  selectAllText: {
+    ...Typography.labelMd,
+    fontWeight: '600',
+  },
+  checkboxBox: {
+    width: 22,
+    height: 22,
+    borderRadius: 6,
+    borderWidth: 1.8,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  shareComputedSub: {
+    ...Typography.bodySm,
+    fontSize: 12,
+    fontWeight: '600',
+    marginTop: 1,
+  },
+  sharesStepperRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  stepBtn: {
+    width: 30,
+    height: 30,
+    borderRadius: BorderRadius.sm,
+    borderWidth: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  shareInput: {
+    width: 44,
+    height: 30,
+    borderWidth: 1,
+    borderRadius: BorderRadius.sm,
+    textAlign: 'center',
+    fontSize: 13,
+    fontWeight: '600',
+    paddingVertical: 0,
+  },
   customInputBox: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -993,5 +1584,32 @@ const styles = StyleSheet.create({
     fontSize: 12,
     fontWeight: '600',
     flex: 1,
+  },
+  multiPayerList: {
+    gap: Spacing.sm,
+    marginTop: Spacing.xs,
+  },
+  receiptActionRow: {
+    flexDirection: 'row',
+    gap: Spacing.sm,
+  },
+  receiptActionCard: {
+    flex: 1,
+    height: 92,
+    borderRadius: BorderRadius.lg,
+    borderWidth: 1.5,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: Spacing.sm,
+  },
+  aiRescanBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    paddingVertical: 10,
+    paddingHorizontal: Spacing.md,
+    borderRadius: BorderRadius.md,
+    borderWidth: 1,
   },
 });

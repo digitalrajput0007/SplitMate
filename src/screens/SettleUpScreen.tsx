@@ -5,8 +5,6 @@ import {
   StyleSheet,
   TouchableOpacity,
   ScrollView,
-  Alert,
-  Linking,
   ActivityIndicator,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -20,6 +18,8 @@ import {
   subscribeToGroupExpenses,
   subscribeToGroupSettlements,
   addSettlementToFirestore,
+  confirmSettlementInFirestore,
+  rejectSettlementInFirestore,
   subscribeToGroupDetail,
   subscribeToUserProfile,
   sendPaymentReminder,
@@ -29,14 +29,17 @@ import {
   GroupData,
   UserProfile,
 } from '../services/firestoreService';
-import { simplifyDebts, SimplifiedDebt } from '../services/debtSimplifier';
-import {
-  initializeInterstitialAd,
-  showSettleUpInterstitial,
-} from '../services/adMobService';
+import { simplifyDebts, SimplifiedDebt, getEffectivePayers } from '../services/debtSimplifier';
 import { useTheme } from '../context/ThemeContext';
 import { useDialog } from '../context/DialogContext';
+import { triggerSuccessHaptic, triggerWarningHaptic } from '../utils/haptics';
 import { SmartImage } from '../components/SmartImage';
+import {
+  SettlementActionSheet,
+  SettlementTarget,
+  openUpiPaymentApp,
+} from '../components/SettlementActionSheet';
+import { SettlementHistoryList } from '../components/SettlementHistoryList';
 import { collection, query, where, getDocs } from 'firebase/firestore';
 import {
   getExpenseBillingMonth,
@@ -62,11 +65,9 @@ export default function SettleUpScreen({ navigation, route }: Props) {
   const [loading, setLoading] = useState(true);
   const [settlingId, setSettlingId] = useState<string | null>(null);
   const [remindingId, setRemindingId] = useState<string | null>(null);
+  const [actionSheetTarget, setActionSheetTarget] = useState<SettlementTarget | null>(null);
+  const [actionSheetMode, setActionSheetMode] = useState<'settle' | 'qr'>('settle');
   const groupOwnerRef = useRef<string | null>(null);
-
-  useEffect(() => {
-    initializeInterstitialAd();
-  }, []);
 
   useEffect(() => {
     if (!groupId) return;
@@ -160,9 +161,10 @@ export default function SettleUpScreen({ navigation, route }: Props) {
   }, [filteredExpenses, filteredSettlements, memberProfiles, group?.memberIds, group?.memberExistingExpensesPreference]);
 
   const totalGroupExpense = filteredExpenses.reduce((acc, exp) => acc + exp.amount, 0);
-  const userTotalPaid = filteredExpenses
-    .filter((e) => e.paidBy === currentUid)
-    .reduce((acc, e) => acc + e.amount, 0);
+  const userTotalPaid = filteredExpenses.reduce(
+    (acc, e) => acc + (getEffectivePayers(e)[currentUid] || 0),
+    0
+  );
   const userTotalShare = filteredExpenses.reduce((acc, e) => acc + (e.splitDetails?.[currentUid] || 0), 0);
 
   const userReceived = filteredSettlements
@@ -174,60 +176,113 @@ export default function SettleUpScreen({ navigation, route }: Props) {
 
   const netBalance = Math.round((userTotalPaid - userTotalShare + userSent - userReceived) * 100) / 100;
 
-  const handlePayViaUPI = async (debt: SimplifiedDebt) => {
-    if (!debt.toPaymentHandle) {
-      dialog.showWarning('No UPI ID', 'This user has not added a UPI ID yet.');
-      return;
-    }
+  const memberNameMap = useMemo(() => {
+    const map: Record<string, string> = {};
+    Object.entries(memberProfiles).forEach(([uid, p]) => {
+      map[uid] = p.name;
+    });
+    return map;
+  }, [memberProfiles]);
 
-    const cleanHandle = debt.toPaymentHandle.trim();
-    const upiUrl = `upi://pay?pa=${encodeURIComponent(cleanHandle)}&pn=${encodeURIComponent(debt.toName)}&am=${debt.amount.toFixed(2)}&cu=INR&tn=SplitMate%20Settlement`;
-
-    console.log('Attempting to open UPI URL:', upiUrl);
-
-    try {
-      // Bypassing canOpenURL check as it can be unreliable on modern Android/iOS
-      // without explicit manifest/plist queries.
-      await Linking.openURL(upiUrl);
-    } catch (e) {
-      console.log('UPI Error:', e);
-      dialog.showAlert(
-        'Pay via UPI',
-        `Payee: ${debt.toName}\nUPI ID: ${cleanHandle}\nAmount: ${formatCurrency(debt.amount)}\n\n(No UPI app detected or could not open automatically)`
-      );
-    }
+  const handlePayViaUPI = (debt: SimplifiedDebt) => {
+    openUpiPaymentApp(debt.toPaymentHandle, debt.toName, debt.amount, dialog);
   };
 
-  const handleRecordSettlement = async (debt: SimplifiedDebt) => {
-    const isOtherOwesMe = debt.toUserId === currentUid;
+  const openSettlementSheet = (debt: SimplifiedDebt, mode: 'settle' | 'qr') => {
+    setActionSheetTarget({
+      id: debt.id,
+      groupId,
+      groupName: group?.name || 'Group',
+      fromUserId: debt.fromUserId,
+      fromName: memberProfiles[debt.fromUserId]?.name || debt.fromName || 'Member',
+      toUserId: debt.toUserId,
+      toName: memberProfiles[debt.toUserId]?.name || debt.toName || 'Member',
+      toPaymentHandle: debt.toPaymentHandle,
+      amount: debt.amount,
+    });
+    setActionSheetMode(mode);
+  };
 
-    setSettlingId(debt.id);
+  const handleSubmitSheetSettlement = async (settledAmount: number, notes: string) => {
+    if (!actionSheetTarget) return;
+    const target = actionSheetTarget;
+    const isOtherOwesMe = target.toUserId === currentUid;
+    const isPartial = settledAmount < target.amount - 0.01;
+
+    setSettlingId(target.id);
     try {
       await addSettlementToFirestore({
-        groupId: groupId,
-        fromUserId: debt.fromUserId,
-        fromName: memberProfiles[debt.fromUserId]?.name || debt.fromName || 'Member',
-        toUserId: debt.toUserId,
-        toName: memberProfiles[debt.toUserId]?.name || debt.toName || 'Member',
-        amount: debt.amount,
+        groupId: target.groupId,
+        fromUserId: target.fromUserId,
+        fromName: target.fromName,
+        toUserId: target.toUserId,
+        toName: target.toName,
+        amount: settledAmount,
+        ...(notes ? { notes } : {}),
         status: isOtherOwesMe ? 'completed' : 'pending',
         billingMonth: billingMonth && billingMonth !== 'ALL' ? billingMonth : getCurrentBillingMonth(),
       });
-      
+
+      setActionSheetTarget(null);
+      triggerSuccessHaptic();
       if (isOtherOwesMe) {
         dialog.showSuccess(
-          'Settled Successfully',
-          `Balance with ${debt.fromName} has been marked as settled.`
+          isPartial ? 'Partial Settlement Recorded' : 'Settled Successfully',
+          `${formatCurrency(settledAmount)} with ${target.fromName} has been marked as settled.`
         );
       } else {
         dialog.showSuccess(
           'Settlement Request Sent',
-          `A settlement request has been sent to ${debt.toName}. The balance will be marked settled once they confirm receipt.`
+          `A ${isPartial ? 'partial ' : ''}settlement request for ${formatCurrency(settledAmount)} has been sent to ${target.toName}.`
         );
       }
-      showSettleUpInterstitial();
     } catch (error: any) {
-      dialog.showError('Error', 'Failed to record settlement.');
+      if (error?.message === 'ALREADY_SETTLED') {
+        setActionSheetTarget(null);
+        dialog.showAlert('Already Settled', 'This balance has already been settled.');
+      } else if (error?.message === 'PENDING_SETTLEMENT_EXISTS') {
+        setActionSheetTarget(null);
+        dialog.showWarning('Pending Request Exists', 'Please confirm or decline the existing pending settlement first.');
+      } else {
+        dialog.showError('Error', 'Failed to record settlement.');
+      }
+    } finally {
+      setSettlingId(null);
+    }
+  };
+
+  const handleConfirmPending = async (debt: SimplifiedDebt, pending: SettlementData) => {
+    if (!pending.settlementId) return;
+    setSettlingId(debt.id);
+    try {
+      await confirmSettlementInFirestore(pending.settlementId);
+      triggerSuccessHaptic();
+      dialog.showSuccess(
+        'Settled Successfully',
+        `Balance with ${debt.fromName} has been marked as settled.`
+      );
+    } catch (error: any) {
+      if (error?.message === 'ALREADY_SETTLED') {
+        dialog.showAlert('Already Settled', 'This balance has already been settled.');
+      } else {
+        dialog.showError('Error', 'Failed to confirm settlement.');
+      }
+    } finally {
+      setSettlingId(null);
+    }
+  };
+
+  const handleRejectPending = async (debt: SimplifiedDebt, pending: SettlementData, isCancellingOwn: boolean) => {
+    if (!pending.settlementId) return;
+    setSettlingId(debt.id);
+    try {
+      await rejectSettlementInFirestore(pending.settlementId);
+      triggerWarningHaptic();
+      if (isCancellingOwn) {
+        dialog.showAlert('Request Cancelled', 'Your pending settlement request was cancelled.');
+      }
+    } catch (error: any) {
+      dialog.showError('Error', isCancellingOwn ? 'Failed to cancel request.' : 'Failed to decline settlement.');
     } finally {
       setSettlingId(null);
     }
@@ -358,6 +413,10 @@ export default function SettleUpScreen({ navigation, route }: Props) {
               ? { name: debt.toName, photo: debt.toPhotoUrl, thumb: debt.toPhotoThumbnailUrl, handle: debt.toPaymentHandle }
               : { name: debt.fromName, photo: debt.fromPhotoUrl, thumb: debt.fromPhotoThumbnailUrl, handle: null };
 
+            const pendingSettlement = filteredSettlements.find(
+              (s) => s.status === 'pending' && s.fromUserId === debt.fromUserId && s.toUserId === debt.toUserId
+            );
+
             return (
               <View
                 key={debt.id}
@@ -390,51 +449,133 @@ export default function SettleUpScreen({ navigation, route }: Props) {
                   </Text>
                 </View>
 
-                <View style={styles.actions}>
-                  {isIowe ? (
-                    otherUser.handle ? (
-                      <TouchableOpacity
-                        style={[styles.primaryAction, { backgroundColor: colors.primary }]}
-                        onPress={() => handlePayViaUPI(debt)}
-                      >
-                        <MaterialIcons name="account-balance-wallet" size={16} color="#fff" />
-                        <Text style={[styles.actionTxt, { color: '#fff' }]}>Pay via UPI</Text>
-                      </TouchableOpacity>
-                    ) : (
-                      <View style={[styles.disabledAction, { backgroundColor: colors.surfaceContainerLow }]}>
-                        <Text style={[styles.actionTxt, { color: colors.outline }]}>No UPI Available</Text>
-                      </View>
-                    )
-                  ) : isOtherOwesMe ? (
-                    <TouchableOpacity
-                      style={[styles.primaryAction, { backgroundColor: colors.secondaryContainer }]}
-                      onPress={() => handleSendReminder(debt)}
-                      disabled={isReminding}
-                    >
-                      {isReminding ? <ActivityIndicator size="small" color={colors.onSecondaryContainer} /> : (
-                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-                          <MaterialIcons name="notifications-active" size={16} color={colors.onSecondaryContainer} />
-                          <Text style={[styles.actionTxt, { color: colors.onSecondaryContainer }]}>Send Reminder</Text>
-                        </View>
-                      )}
-                    </TouchableOpacity>
-                  ) : null}
+                {pendingSettlement && (
+                  <View style={[styles.pendingNotice, { backgroundColor: colors.surfaceContainerLow, borderColor: colors.outlineVariant }]}>
+                    <Ionicons name="time-outline" size={16} color={colors.primary} />
+                    <Text style={[styles.pendingNoticeText, { color: colors.onSurfaceVariant }]}>
+                      {isIowe
+                        ? `Settlement of ${formatCurrency(pendingSettlement.amount)} awaiting confirmation from ${debt.toName}.`
+                        : `${debt.fromName} marked ${formatCurrency(pendingSettlement.amount)} as paid. Confirm receipt?`}
+                    </Text>
+                  </View>
+                )}
 
-                  <TouchableOpacity
-                    style={[styles.secondaryAction, { borderColor: colors.outlineVariant }]}
-                    onPress={() => handleRecordSettlement(debt)}
-                    disabled={isSettling}
-                  >
-                    {isSettling ? <ActivityIndicator color={colors.primary} size="small" /> : (
-                      <Text style={[styles.secondaryActionTxt, { color: colors.onSurface }]}>Mark Settled</Text>
-                    )}
-                  </TouchableOpacity>
+                <View style={styles.actions}>
+                  {pendingSettlement ? (
+                    isIowe ? (
+                      <>
+                        <View style={[styles.disabledAction, { backgroundColor: colors.surfaceContainerLow, flexDirection: 'row', gap: 6 }]}>
+                          <Ionicons name="hourglass-outline" size={15} color={colors.outline} />
+                          <Text style={[styles.actionTxt, { color: colors.outline }]}>Awaiting Confirmation</Text>
+                        </View>
+                        <TouchableOpacity
+                          style={[styles.secondaryAction, { borderColor: colors.outlineVariant }]}
+                          onPress={() => handleRejectPending(debt, pendingSettlement, true)}
+                          disabled={isSettling}
+                        >
+                          {isSettling ? <ActivityIndicator color={colors.primary} size="small" /> : (
+                            <Text style={[styles.secondaryActionTxt, { color: colors.error }]}>Cancel Request</Text>
+                          )}
+                        </TouchableOpacity>
+                      </>
+                    ) : (
+                      <>
+                        <TouchableOpacity
+                          style={[styles.secondaryAction, { borderColor: colors.error }]}
+                          onPress={() => handleRejectPending(debt, pendingSettlement, false)}
+                          disabled={isSettling}
+                        >
+                          <Text style={[styles.secondaryActionTxt, { color: colors.error }]}>Decline</Text>
+                        </TouchableOpacity>
+                        <TouchableOpacity
+                          style={[styles.primaryAction, { backgroundColor: colors.positive }]}
+                          onPress={() => handleConfirmPending(debt, pendingSettlement)}
+                          disabled={isSettling}
+                        >
+                          {isSettling ? <ActivityIndicator color="#fff" size="small" /> : (
+                            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                              <Ionicons name="checkmark" size={16} color="#fff" />
+                              <Text style={[styles.actionTxt, { color: '#fff' }]}>Confirm Receipt</Text>
+                            </View>
+                          )}
+                        </TouchableOpacity>
+                      </>
+                    )
+                  ) : (
+                    <>
+                      {isIowe ? (
+                        otherUser.handle ? (
+                          <>
+                            <TouchableOpacity
+                              style={[styles.primaryAction, { backgroundColor: colors.primary }]}
+                              onPress={() => handlePayViaUPI(debt)}
+                            >
+                              <MaterialIcons name="account-balance-wallet" size={16} color="#fff" />
+                              <Text style={[styles.actionTxt, { color: '#fff' }]}>Pay via UPI</Text>
+                            </TouchableOpacity>
+                            <TouchableOpacity
+                              style={[styles.qrIconBtn, { backgroundColor: colors.primaryContainer, borderColor: colors.primary + '40' }]}
+                              onPress={() => openSettlementSheet(debt, 'qr')}
+                              accessibilityLabel="Show UPI QR Code"
+                            >
+                              <MaterialIcons name="qr-code-2" size={20} color={colors.primary} />
+                            </TouchableOpacity>
+                          </>
+                        ) : (
+                          <View style={[styles.disabledAction, { backgroundColor: colors.surfaceContainerLow }]}>
+                            <Text style={[styles.actionTxt, { color: colors.outline }]}>No UPI Available</Text>
+                          </View>
+                        )
+                      ) : isOtherOwesMe ? (
+                        <TouchableOpacity
+                          style={[styles.primaryAction, { backgroundColor: colors.secondaryContainer }]}
+                          onPress={() => handleSendReminder(debt)}
+                          disabled={isReminding}
+                        >
+                          {isReminding ? <ActivityIndicator size="small" color={colors.onSecondaryContainer} /> : (
+                            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                              <MaterialIcons name="notifications-active" size={16} color={colors.onSecondaryContainer} />
+                              <Text style={[styles.actionTxt, { color: colors.onSecondaryContainer }]}>Send Reminder</Text>
+                            </View>
+                          )}
+                        </TouchableOpacity>
+                      ) : null}
+
+                      <TouchableOpacity
+                        style={[styles.secondaryAction, { borderColor: colors.outlineVariant }]}
+                        onPress={() => openSettlementSheet(debt, 'settle')}
+                        disabled={isSettling}
+                      >
+                        {isSettling ? <ActivityIndicator color={colors.primary} size="small" /> : (
+                          <Text style={[styles.secondaryActionTxt, { color: colors.onSurface }]}>Mark Settled</Text>
+                        )}
+                      </TouchableOpacity>
+                    </>
+                  )}
                 </View>
               </View>
             );
           })
         )}
+
+        {!loading && (
+          <SettlementHistoryList
+            settlements={filteredSettlements}
+            currentUid={currentUid}
+            memberNames={memberNameMap}
+          />
+        )}
       </ScrollView>
+
+      <SettlementActionSheet
+        visible={!!actionSheetTarget}
+        target={actionSheetTarget}
+        initialMode={actionSheetMode}
+        currentUid={currentUid}
+        submitting={!!actionSheetTarget && settlingId === actionSheetTarget.id}
+        onClose={() => setActionSheetTarget(null)}
+        onSubmitSettlement={handleSubmitSheetSettlement}
+      />
     </SafeAreaView>
   );
 }
@@ -484,12 +625,23 @@ const styles = StyleSheet.create({
     marginBottom: Spacing.md,
   },
   cardHeader: { flexDirection: 'row', alignItems: 'center', gap: Spacing.md },
+  pendingNotice: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingHorizontal: Spacing.sm,
+    paddingVertical: 8,
+    borderRadius: BorderRadius.md,
+    borderWidth: 1,
+  },
+  pendingNoticeText: { ...Typography.bodySm, flex: 1, fontSize: 12 },
   avatarBox: { width: 44, height: 44, borderRadius: 22, overflow: 'hidden' },
   name: { ...Typography.titleSm, fontWeight: '700' },
   groupName: { ...Typography.bodySm, fontSize: 11 },
   amount: { ...Typography.titleMd, fontWeight: '800' },
   actions: { flexDirection: 'row', gap: Spacing.sm },
   primaryAction: { flex: 1.2, height: 40, borderRadius: BorderRadius.lg, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6 },
+  qrIconBtn: { width: 40, height: 40, borderRadius: BorderRadius.lg, borderWidth: 1, alignItems: 'center', justifyContent: 'center' },
   disabledAction: { flex: 1.2, height: 40, borderRadius: BorderRadius.lg, alignItems: 'center', justifyContent: 'center' },
   secondaryAction: { flex: 1, height: 40, borderRadius: BorderRadius.lg, borderWidth: 1, alignItems: 'center', justifyContent: 'center' },
   actionTxt: { ...Typography.labelMd, fontWeight: '700' },

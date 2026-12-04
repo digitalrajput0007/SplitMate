@@ -47,6 +47,7 @@ import { MediaPickerSheet } from '../components/MediaPickerSheet';
 import { SmartImage } from '../components/SmartImage';
 import { useTheme } from '../context/ThemeContext';
 import { useDialog } from '../context/DialogContext';
+import { getEffectivePayers } from '../services/debtSimplifier';
 import { AddGroupMemberModal } from './AddGroupMemberModal';
 import { GroupTypeOption } from './CreateGroupModal';
 import { showInterstitialAd } from '../services/adMobService';
@@ -189,16 +190,11 @@ export default function GroupSettingsScreen({ navigation, route }: Props) {
 
     // 1. Calculate from expenses
     userExpenses.forEach((item) => {
-      const amt = item.amount || 0;
+      const payers = getEffectivePayers(item);
       const splits = item.splitDetails || {};
-      if (item.paidBy === uid) {
-        // I paid: I am owed the amount minus my own share
-        const myShare = splits[uid] || 0;
-        balance += (amt - myShare);
-      } else if (splits[uid]) {
-        // Someone else paid: I owe my share
-        balance -= splits[uid];
-      }
+      const myPaid = payers[uid] || 0;
+      const myShare = splits[uid] || 0;
+      balance += (myPaid - myShare);
     });
 
     // 2. Factor in completed settlements
@@ -303,9 +299,7 @@ export default function GroupSettingsScreen({ navigation, route }: Props) {
     let share = 0;
 
     userExpenses.forEach((item) => {
-      if (item.paidBy === targetUid) {
-        paid += (item.amount || 0);
-      }
+      paid += (getEffectivePayers(item)[targetUid] || 0);
       share += (item.splitDetails?.[targetUid] || 0);
     });
 

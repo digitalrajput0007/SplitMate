@@ -20,6 +20,7 @@ const messaging = getMessaging();
 
 // ================= SECRETS =================
 const BREVO_API_KEY = defineSecret("BREVO_API_KEY");
+const GEMINI_API_KEY = defineSecret("GEMINI_API_KEY");
 
 // ================= REUSABLE OTP EMAIL TEMPLATE GENERATOR =================
 export function generateOTPEmailHTML(options: { mode: 'signup' | 'reset' | string; otp: string }) {
@@ -440,5 +441,173 @@ export const onExpenseCreated = onDocumentCreated(
         },
       },
     });
+  }
+);
+
+// ================= AI RECEIPT SCANNER (GEMINI 2.5 FLASH-LITE) =================
+const MAX_DAILY_RECEIPT_SCANS = 15;
+const ALLOWED_CATEGORIES = [
+  "🍕 Food",
+  "🚕 Travel",
+  "🏠 Rent",
+  "🎬 Fun",
+  "🛒 Shopping",
+  "💊 Health",
+  "📦 Other",
+];
+
+export const scanReceiptWithAI = onCall(
+  {
+    secrets: [GEMINI_API_KEY],
+    region: "us-central1",
+    timeoutSeconds: 60,
+  },
+  async (request) => {
+    const uid = request.auth?.uid;
+    if (!uid) {
+      throw new HttpsError("unauthenticated", "Please sign in to scan receipts.");
+    }
+
+    const { imageBase64, mimeType } = (request.data || {}) as {
+      imageBase64?: string;
+      mimeType?: string;
+    };
+
+    if (!imageBase64 || typeof imageBase64 !== "string") {
+      throw new HttpsError("invalid-argument", "Receipt image data is required.");
+    }
+
+    if (imageBase64.length > 5_500_000) {
+      throw new HttpsError("invalid-argument", "Receipt image is too large. Please try a smaller photo.");
+    }
+
+    // Enforce per-user daily scan limit to protect API quota
+    const todayKey = new Date().toISOString().slice(0, 10);
+    const usageRef = db.collection("users").doc(uid).collection("receiptScans").doc(todayKey);
+
+    const nextCount = await db.runTransaction(async (tx) => {
+      const snap = await tx.get(usageRef);
+      const currentCount = snap.exists ? Number(snap.data()?.count || 0) : 0;
+      if (currentCount >= MAX_DAILY_RECEIPT_SCANS) {
+        throw new HttpsError(
+          "resource-exhausted",
+          `Daily AI scan limit (${MAX_DAILY_RECEIPT_SCANS}/day) reached. Try again tomorrow.`
+        );
+      }
+      const updated = currentCount + 1;
+      tx.set(
+        usageRef,
+        {
+          count: updated,
+          updatedAt: FieldValue.serverTimestamp(),
+        },
+        { merge: true }
+      );
+      return updated;
+    });
+
+    const apiKey = GEMINI_API_KEY.value();
+    if (!apiKey) {
+      throw new HttpsError("failed-precondition", "GEMINI_API_KEY secret is not configured.");
+    }
+
+    const prompt = `Extract receipt/bill details from this image and return ONLY valid JSON with this exact schema:
+{
+  "title": "Short merchant or bill title (2-4 words)",
+  "total": 0.00,
+  "date": "YYYY-MM-DD or empty string if unclear",
+  "category": "One of: 🍕 Food | 🚕 Travel | 🏠 Rent | 🎬 Fun | 🛒 Shopping | 💊 Health | 📦 Other",
+  "notes": "Brief 1-line summary of bill",
+  "items": [
+    { "name": "Item name", "price": 0.00, "quantity": 1 }
+  ],
+  "taxAndFees": 0.00,
+  "discount": 0.00
+}
+Rules:
+- "price" on each item must be the line total for that item (quantity * unit price).
+- Ensure total is a positive number representing the final grand total paid (including taxes/delivery/service charge minus discounts).
+- If line items cannot be read clearly, return an empty items array [] and still extract title, total, and category.`;
+
+    const endpoint =
+      "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-lite:generateContent";
+
+    const response = await fetch(endpoint, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "x-goog-api-key": apiKey.trim(),
+      },
+      body: JSON.stringify({
+        contents: [
+          {
+            parts: [
+              { text: prompt },
+              {
+                inlineData: {
+                  mimeType: mimeType || "image/jpeg",
+                  data: imageBase64,
+                },
+              },
+            ],
+          },
+        ],
+        generationConfig: {
+          responseMimeType: "application/json",
+          temperature: 0.1,
+        },
+      }),
+    });
+
+    if (!response.ok) {
+      const errText = await response.text().catch(() => "");
+      console.error("[AI Receipt] Gemini API error:", response.status, errText);
+      throw new HttpsError("internal", "Failed to analyze receipt with AI.");
+    }
+
+    const resultJson: any = await response.json();
+    const rawText = resultJson?.candidates?.[0]?.content?.parts?.[0]?.text;
+    if (!rawText) {
+      throw new HttpsError("internal", "AI returned an empty response.");
+    }
+
+    let parsed: any;
+    try {
+      const cleaned = rawText.replace(/^```json\s*/i, "").replace(/```$/i, "").trim();
+      parsed = JSON.parse(cleaned);
+    } catch (e) {
+      console.error("[AI Receipt] JSON parse error:", rawText);
+      throw new HttpsError("internal", "Could not parse AI receipt output.");
+    }
+
+    const normalizedCategory = ALLOWED_CATEGORIES.includes(parsed.category)
+      ? parsed.category
+      : "📦 Other";
+
+    const safeItems = Array.isArray(parsed.items)
+      ? parsed.items
+          .map((it: any) => ({
+            name: String(it?.name || "Item").trim(),
+            price: Math.max(0, Math.round((Number(it?.price) || 0) * 100) / 100),
+            quantity: Math.max(1, Number(it?.quantity) || 1),
+          }))
+          .filter((it: any) => it.price > 0)
+      : [];
+
+    const safeTotal = Math.max(0, Math.round((Number(parsed.total) || 0) * 100) / 100);
+    const safeTax = Math.max(0, Math.round((Number(parsed.taxAndFees) || 0) * 100) / 100);
+    const safeDiscount = Math.max(0, Math.round((Number(parsed.discount) || 0) * 100) / 100);
+
+    return {
+      title: String(parsed.title || "Receipt Expense").trim().slice(0, 60),
+      total: safeTotal,
+      date: typeof parsed.date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(parsed.date) ? parsed.date : "",
+      category: normalizedCategory,
+      notes: String(parsed.notes || "").trim().slice(0, 200),
+      items: safeItems,
+      taxAndFees: safeTax,
+      discount: safeDiscount,
+      remainingScans: Math.max(0, MAX_DAILY_RECEIPT_SCANS - nextCount),
+    };
   }
 );

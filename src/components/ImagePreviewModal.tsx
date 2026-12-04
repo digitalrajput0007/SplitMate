@@ -8,13 +8,13 @@ import {
   Dimensions,
   SafeAreaView,
   StatusBar,
-  Alert,
   Linking,
   ActivityIndicator,
   Platform,
 } from 'react-native';
 import { MaterialIcons } from '@expo/vector-icons';
 import { Colors } from '../constants/theme';
+import { globalDialog } from '../context/DialogContext';
 
 interface ImagePreviewModalProps {
   visible: boolean;
@@ -39,7 +39,7 @@ export const ImagePreviewModal = ({ visible, imageUrl, onClose }: ImagePreviewMo
       await Linking.openURL(imageUrl);
     } catch (error) {
       console.error('Browser redirect failed:', error);
-      Alert.alert('Download Error', 'Could not open the receipt link.');
+      globalDialog.showError('Download Error', 'Could not open the receipt link.');
     } finally {
       setDownloading(false);
     }

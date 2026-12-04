@@ -8,7 +8,6 @@ import {
   KeyboardAvoidingView,
   Image,
   ActivityIndicator,
-  Alert,
   Platform,
   Modal,
   TextInput,
@@ -20,6 +19,7 @@ import { NativeStackScreenProps } from '@react-navigation/native-stack';
 import { RootStackParamList } from '../navigation/types';
 import { Colors, Spacing, BorderRadius, Typography, Shadows } from '../theme';
 import { useTheme } from '../context/ThemeContext';
+import { useDialog } from '../context/DialogContext';
 import { OutlinedInput } from '../components/OutlinedInput';
 import { auth } from '../config/firebase';
 import { updateUserProfile, signOutUser } from '../services/authService';
@@ -39,6 +39,7 @@ type Props = NativeStackScreenProps<RootStackParamList, 'ProfileSetup'>;
 
 export default function ProfileSetupScreen({ navigation, route }: Props) {
   const { colors, isDark } = useTheme();
+  const dialog = useDialog();
   const currentUser = auth.currentUser;
 
   const [name, setName] = useState('');
@@ -143,12 +144,12 @@ export default function ProfileSetupScreen({ navigation, route }: Props) {
   const handleCompleteProfile = async () => {
     const trimmedName = name.trim();
     if (!trimmedName) {
-      Alert.alert('Required Field', 'Please enter your Full Name.');
+      dialog.showWarning('Required Field', 'Please enter your Full Name.');
       return;
     }
 
     if (!isValidName(trimmedName)) {
-      Alert.alert(
+      dialog.showWarning(
         'Invalid Name',
         'Name can only contain letters and spaces. Numbers, dots, and special characters are not allowed.'
       );
@@ -156,13 +157,13 @@ export default function ProfileSetupScreen({ navigation, route }: Props) {
     }
 
     if (!dobDate) {
-      Alert.alert('Required Field', 'Please select your Date of Birth.');
+      dialog.showWarning('Required Field', 'Please select your Date of Birth.');
       return;
     }
 
     const cleanedMobile = mobileNumber.trim().replace(/[^0-9]/g, '');
     if (!cleanedMobile || cleanedMobile.length !== 10) {
-      Alert.alert('Required Field', 'Please enter a valid 10-digit Indian mobile number.');
+      dialog.showWarning('Required Field', 'Please enter a valid 10-digit Indian mobile number.');
       return;
     }
 
@@ -177,7 +178,7 @@ export default function ProfileSetupScreen({ navigation, route }: Props) {
       const isDuplicate = await isMobileNumberRegistered(cleanedMobile, activeUser?.uid, activeUser?.email);
       if (isDuplicate) {
         setSaving(false);
-        Alert.alert(
+        dialog.showWarning(
           'Mobile Number Already Registered',
           `The mobile number +91 ${cleanedMobile} is already associated with another SplitMate account. Please use a different mobile number.`
         );
@@ -218,7 +219,7 @@ export default function ProfileSetupScreen({ navigation, route }: Props) {
     } catch (err: any) {
       setSaving(false);
       console.log('Error saving profile:', err);
-      Alert.alert('Error', err?.message || 'Failed to save profile. Please try again.');
+      dialog.showError('Error', err?.message || 'Failed to save profile. Please try again.');
     }
   };
 

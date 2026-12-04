@@ -7,7 +7,6 @@ import {
   TouchableOpacity,
   ActivityIndicator,
   StatusBar as RNStatusBar,
-  Alert,
   Modal,
 } from 'react-native';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -17,6 +16,7 @@ import { RootStackParamList } from '../navigation/types';
 import { Spacing, BorderRadius, Typography, Shadows } from '../theme';
 import DownloadReportModal from '../components/DownloadReportModal';
 import { useTheme } from '../context/ThemeContext';
+import { useDialog } from '../context/DialogContext';
 import { SmartImage } from '../components/SmartImage';
 import { auth } from '../config/firebase';
 import { formatCurrency } from '../services/currencyService';
@@ -37,7 +37,7 @@ import {
   GroupData,
   UserProfile,
 } from '../services/firestoreService';
-import { simplifyDebts } from '../services/debtSimplifier';
+import { simplifyDebts, getEffectivePayers } from '../services/debtSimplifier';
 import { EmptyStateIllustration } from '../components/EmptyIllustration';
 import { BannerAdSlot } from '../components/BannerAdSlot';
 
@@ -47,6 +47,7 @@ export default function GroupDetailScreen({ navigation, route }: Props) {
   const currentUser = auth.currentUser;
   const currentUid = currentUser?.uid || 'user_current';
   const { colors, isDark } = useTheme();
+  const dialog = useDialog();
   const insets = useSafeAreaInsets();
 
   const groupId = route.params?.groupId || 'goa_trip';
@@ -88,17 +89,12 @@ export default function GroupDetailScreen({ navigation, route }: Props) {
         if (isOwner) {
           navigation.navigate('MainTabs', { screen: 'GroupsTab' } as any);
         } else {
-          Alert.alert(
+          dialog.showError(
             'Group Deleted',
             'The group owner has deleted this group.',
-            [
-              {
-                text: 'OK',
-                onPress: () => {
-                  navigation.navigate('MainTabs', { screen: 'GroupsTab' } as any);
-                },
-              },
-            ]
+            () => {
+              navigation.navigate('MainTabs', { screen: 'GroupsTab' } as any);
+            }
           );
         }
       }
@@ -219,9 +215,10 @@ export default function GroupDetailScreen({ navigation, route }: Props) {
   }, [filteredExpenses]);
 
   const periodNetBalance = useMemo(() => {
-    const userTotalPaid = filteredExpenses
-      .filter((e) => e.paidBy === currentUid)
-      .reduce((acc, e) => acc + (e.amount || 0), 0);
+    const userTotalPaid = filteredExpenses.reduce(
+      (acc, e) => acc + (getEffectivePayers(e)[currentUid] || 0),
+      0
+    );
 
     const userTotalShare = filteredExpenses.reduce((acc, e) => {
       const splits = e.splitDetails || {};
@@ -246,8 +243,12 @@ export default function GroupDetailScreen({ navigation, route }: Props) {
   const memberSpendMap = useMemo(() => {
     const map: Record<string, number> = {};
     filteredExpenses.forEach((e) => {
-      const payer = e.paidBy || '';
-      map[payer] = (map[payer] || 0) + (e.amount || 0);
+      const payers = getEffectivePayers(e);
+      Object.entries(payers).forEach(([payer, amt]) => {
+        if (payer && amt > 0) {
+          map[payer] = (map[payer] || 0) + amt;
+        }
+      });
     });
     return map;
   }, [filteredExpenses]);
@@ -255,8 +256,12 @@ export default function GroupDetailScreen({ navigation, route }: Props) {
   const memberExpenseCountMap = useMemo(() => {
     const map: Record<string, number> = {};
     filteredExpenses.forEach((e) => {
-      const payer = e.paidBy || '';
-      map[payer] = (map[payer] || 0) + 1;
+      const payers = getEffectivePayers(e);
+      Object.entries(payers).forEach(([payer, amt]) => {
+        if (payer && amt > 0) {
+          map[payer] = (map[payer] || 0) + 1;
+        }
+      });
     });
     return map;
   }, [filteredExpenses]);
@@ -266,7 +271,7 @@ export default function GroupDetailScreen({ navigation, route }: Props) {
     if (!selectedMemberId || selectedMemberId === 'all') {
       return filteredExpenses;
     }
-    return filteredExpenses.filter((e) => e.paidBy === selectedMemberId);
+    return filteredExpenses.filter((e) => (getEffectivePayers(e)[selectedMemberId] || 0) > 0);
   }, [filteredExpenses, selectedMemberId]);
 
   // Total spent shown on card (group total or individual member's total)
@@ -274,7 +279,7 @@ export default function GroupDetailScreen({ navigation, route }: Props) {
     if (!selectedMemberId || selectedMemberId === 'all') {
       return periodTotalSpent;
     }
-    return displayedExpenses.reduce((sum, item) => sum + (item.amount || 0), 0);
+    return displayedExpenses.reduce((sum, item) => sum + (getEffectivePayers(item)[selectedMemberId] || 0), 0);
   }, [selectedMemberId, periodTotalSpent, displayedExpenses]);
 
   // Label for top filter pill (e.g. "All Members", "You", "Sourya")
@@ -311,9 +316,10 @@ export default function GroupDetailScreen({ navigation, route }: Props) {
       return periodNetBalance;
     }
 
-    const memberTotalPaid = filteredExpenses
-      .filter((e) => e.paidBy === selectedMemberId)
-      .reduce((acc, e) => acc + (e.amount || 0), 0);
+    const memberTotalPaid = filteredExpenses.reduce(
+      (acc, e) => acc + (getEffectivePayers(e)[selectedMemberId] || 0),
+      0
+    );
 
     const memberTotalShare = filteredExpenses.reduce((acc, e) => {
       const splits = e.splitDetails || {};
@@ -874,9 +880,18 @@ export default function GroupDetailScreen({ navigation, route }: Props) {
           ) : (
             <View style={styles.expensesListWrapper}>
               {displayedExpenses.map((item, index) => {
-                const isPaidByMe = item.paidBy === currentUid;
+                const payers = getEffectivePayers(item);
+                const activePayers = Object.entries(payers).filter(([, v]) => v > 0);
+                const isMultiPayer = activePayers.length > 1;
+                const isPaidByMe = (payers[currentUid] || 0) > 0;
                 const payerProfile = memberProfilesMap.get(item.paidBy);
-                const payerName = isPaidByMe ? 'You' : payerProfile?.name || 'Member';
+                const payerName = isMultiPayer
+                  ? activePayers
+                      .map(([uid]) => (uid === currentUid ? 'You' : (memberProfilesMap.get(uid)?.name || 'Member').split(' ')[0]))
+                      .join(' & ')
+                  : isPaidByMe
+                  ? 'You'
+                  : payerProfile?.name || 'Member';
                 const dateTimeStr = formatFirestoreDateTime(item.createdAt, item.date);
 
                 return (

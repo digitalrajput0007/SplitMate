@@ -24,8 +24,10 @@ import {
   subscribeToUserContacts,
   subscribeToUserProfile,
   findUserByPhone,
+  getOrCreateDirectSplitGroup,
   UserProfile,
 } from '../services/firestoreService';
+import { triggerLightHaptic } from '../utils/haptics';
 import { ContactService, normalizePhoneNumber } from '../services/ContactService';
 import { formatCurrency } from '../services/currencyService';
 import { SmartImage } from '../components/SmartImage';
@@ -60,6 +62,7 @@ export default function ContactsScreen() {
   const [searchQuery, setSearchQuery] = useState('');
   const [showFilterSheet, setShowFilterSheet] = useState(false);
   const [loading, setLoading] = useState(true);
+  const [startingDirectSplit, setStartingDirectSplit] = useState(false);
 
   // Real-time platform profiles for contacts
   const [platformProfiles, setPlatformProfiles] = useState<Record<string, UserProfile>>({});
@@ -127,6 +130,31 @@ export default function ContactsScreen() {
       ? `Hey ${name}! Join me on SplitMate to split expenses & track bills easily.`
       : undefined;
     shareApp(customMessage);
+  };
+
+  const handleStartDirectSplit = async (contact: Contact) => {
+    if (!contact.uid) {
+      dialog.showConfirm(
+        'Friend Not on SplitMate',
+        `${contact.name || 'This contact'} hasn't joined SplitMate yet. Invite them so you can split bills 1-on-1!`,
+        () => handleInvite(contact.phone, contact.name),
+        { confirmText: 'Send Invite' }
+      );
+      return;
+    }
+
+    triggerLightHaptic();
+    setStartingDirectSplit(true);
+    try {
+      const resolvedName = platformProfiles[contact.uid]?.name || contact.name;
+      const { groupId, groupName } = await getOrCreateDirectSplitGroup(contact.uid, resolvedName);
+      setSelectedContactForDetail(null);
+      navigation.navigate('AddExpense', { groupId, groupName });
+    } catch (e: any) {
+      dialog.showError('Error', e?.message || 'Could not start 1-on-1 split.');
+    } finally {
+      setStartingDirectSplit(false);
+    }
   };
 
   const filteredContacts = useMemo(() => {
@@ -372,6 +400,43 @@ export default function ContactsScreen() {
               </View>
             </View>
 
+            {/* Quick 1-on-1 Split Action */}
+            <TouchableOpacity
+              style={[
+                styles.directSplitBtn,
+                { backgroundColor: selectedContactForDetail.contact.uid ? colors.primary : colors.secondaryContainer },
+              ]}
+              onPress={() => handleStartDirectSplit(selectedContactForDetail.contact)}
+              disabled={startingDirectSplit}
+              activeOpacity={0.85}
+            >
+              {startingDirectSplit ? (
+                <ActivityIndicator size="small" color={colors.onPrimary} />
+              ) : (
+                <>
+                  <MaterialIcons
+                    name={selectedContactForDetail.contact.uid ? 'add-circle-outline' : 'share'}
+                    size={18}
+                    color={selectedContactForDetail.contact.uid ? colors.onPrimary : colors.onSecondaryContainer}
+                  />
+                  <Text
+                    style={[
+                      styles.directSplitBtnText,
+                      {
+                        color: selectedContactForDetail.contact.uid
+                          ? colors.onPrimary
+                          : colors.onSecondaryContainer,
+                      },
+                    ]}
+                  >
+                    {selectedContactForDetail.contact.uid
+                      ? `Split 1-on-1 with ${(selectedContactForDetail.contact.name || 'Friend').split(' ')[0]}`
+                      : 'Invite to SplitMate'}
+                  </Text>
+                </>
+              )}
+            </TouchableOpacity>
+
             {/* Group-Wise Breakdown List */}
             <Text style={[styles.groupSectionTitle, { color: colors.onSurfaceVariant }]}>
               GROUP-WISE BREAKDOWN
@@ -441,7 +506,7 @@ export default function ContactsScreen() {
                   style={[styles.createGroupBtn, { backgroundColor: colors.primary }]}
                   onPress={() => {
                     setSelectedContactForDetail(null);
-                    navigation.navigate('CreateGroupModal' as any);
+                    navigation.navigate('CreateGroup');
                   }}
                   activeOpacity={0.8}
                 >
@@ -658,6 +723,19 @@ const styles = StyleSheet.create({
     fontWeight: '700',
     fontSize: 13,
     marginTop: 2,
+  },
+  directSplitBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    height: 44,
+    borderRadius: BorderRadius.lg,
+    marginBottom: 16,
+  },
+  directSplitBtnText: {
+    ...Typography.labelLg,
+    fontWeight: '700',
   },
   groupSectionTitle: {
     ...Typography.labelMd,

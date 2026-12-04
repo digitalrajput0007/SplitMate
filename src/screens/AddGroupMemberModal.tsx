@@ -149,7 +149,7 @@ export function AddGroupMemberModal({
     setSubmitting(true);
     try {
       await addMemberToGroupWithPreference(groupId, selectedUser.uid, includeExistingExpenses);
-      Alert.alert(
+      dialog.showSuccess(
         'Member Added',
         `${selectedUser.name} added to ${groupName}.`
       );

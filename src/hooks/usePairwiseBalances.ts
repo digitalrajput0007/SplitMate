@@ -2,6 +2,7 @@ import { useState, useEffect } from 'react';
 import { auth, db } from '../config/firebase';
 import { collection, query, where, onSnapshot } from 'firebase/firestore';
 import { GroupData, ExpenseData, SettlementData } from '../services/firestoreService';
+import { getEffectivePayers } from '../services/debtSimplifier';
 import { useUserGroups } from './useUserGroups';
 
 export interface GroupPairwiseBalance {
@@ -51,20 +52,20 @@ export function usePairwiseBalances() {
 
           let groupBal = 0;
 
-          // 1. Expense splits
+          // 1. Expense splits (supports single & multiple payers)
           expenses.forEach((exp) => {
             const amt = exp.amount || 0;
-            const paidBy = exp.paidBy;
+            if (amt <= 0) return;
+            const payers = getEffectivePayers(exp);
             const splits = exp.splitDetails || {};
 
             const myShare = splits[myUid] !== undefined ? splits[myUid] : amt / memberCount;
             const otherShare = splits[otherUid] !== undefined ? splits[otherUid] : amt / memberCount;
 
-            if (paidBy === myUid) {
-              groupBal += otherShare;
-            } else if (paidBy === otherUid) {
-              groupBal -= myShare;
-            }
+            const myPaidRatio = (payers[myUid] || 0) / amt;
+            const otherPaidRatio = (payers[otherUid] || 0) / amt;
+
+            groupBal += otherShare * myPaidRatio - myShare * otherPaidRatio;
           });
 
           // 2. Completed settlements

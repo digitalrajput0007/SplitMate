@@ -36,10 +36,17 @@ export function useHomeActions(groupCount: number) {
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
-    if (!currentUser?.uid) return;
+    if (!currentUser?.uid) {
+      setLoading(false);
+      return;
+    }
 
+    setLoading(true);
     const unsubInvites = subscribeToPendingInvitations(currentUser.uid, setInvites);
-    const unsubBalance = subscribeUserBalanceSummary(currentUser.uid, setBalance);
+    const unsubBalance = subscribeUserBalanceSummary(currentUser.uid, (summary) => {
+      setBalance(summary);
+      setLoading(false);
+    });
     const unsubPending = subscribeToUserPendingSettlements(currentUser.uid, (sets) => {
       setPendingConfirmations(sets.filter(s => s.toUserId === currentUser.uid));
     });
@@ -86,6 +93,16 @@ export function useHomeActions(groupCount: number) {
       };
     }
 
+    // Wait until initial synchronized balance arrives before flashing "All Settled!"
+    if (loading) {
+      return {
+        priority: 'SETTLED',
+        message: '',
+        subMessage: '',
+        cta: ''
+      };
+    }
+
     // 4. User Owes Money
     if (balance.youOwe > 0.05) {
       return {
@@ -124,7 +141,7 @@ export function useHomeActions(groupCount: number) {
       subMessage: 'You are up to date with all your groups.',
       cta: 'Add Expense'
     };
-  }, [invites, reminders, pendingConfirmations, balance, groupCount]);
+  }, [invites, reminders, pendingConfirmations, balance, groupCount, loading]);
 
-  return { actionState, invites, reminders, pendingConfirmations, balance };
+  return { actionState, invites, reminders, pendingConfirmations, balance, loading };
 }

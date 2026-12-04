@@ -51,7 +51,7 @@ export default function GroupsScreen() {
   const insets = useSafeAreaInsets();
   const { colors, isDark } = useTheme();
 
-  const { groups, archivedGroups, groupBalances, loading, refreshGroups, currentUser } = useUserGroups();
+  const { groups, archivedGroups, groupBalances, loading, balancesLoading, refreshGroups, currentUser } = useUserGroups();
 
   const [searchQuery, setSearchQuery] = useState('');
   const [activeFilter, setActiveFilter] = useState('All');
@@ -171,6 +171,7 @@ export default function GroupsScreen() {
         members={membersWithImages}
         balanceLabel={balanceLabel}
         balanceAmount={balanceAmount}
+        balanceLoading={balancesLoading}
         role={isOwner ? 'owner' : 'member'}
         lastActivity={lastActivityText}
         onPress={() =>
@@ -181,7 +182,7 @@ export default function GroupsScreen() {
         }
       />
     );
-  }, [groupBalances, allUsersMap, navigation]);
+  }, [groupBalances, balancesLoading, allUsersMap, navigation]);
 
   return (
     <View style={[styles.container, { backgroundColor: colors.background }]}>

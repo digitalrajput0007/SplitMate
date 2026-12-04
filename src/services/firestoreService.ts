@@ -24,7 +24,7 @@ import { parseFirestoreDate, formatFirestoreDate, getCurrentBillingMonth, getExp
 import { NotificationService } from './NotificationService';
 import { captureError } from '../config/sentry';
 import { TelemetryService } from './telemetryService';
-import { simplifyDebts } from './debtSimplifier';
+import { simplifyDebts, getEffectivePayers } from './debtSimplifier';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 
 const PROFILE_STATUS_KEY_PREFIX = '@splitmate_profile_status_';
@@ -355,6 +355,8 @@ export interface GroupData {
   createdBy: string;
   createdAt: any;
   isArchived?: boolean;
+  isDirectSplit?: boolean;
+  directPairKey?: string;
   familyName?: string;
   setupMonthlySplit?: boolean;
   balanceLabel?: 'owed' | 'owe' | 'settled';
@@ -369,9 +371,11 @@ export interface ExpenseData {
   amount: number;
   paidBy: string;
   paidByName?: string;
+  paidByDetails?: Record<string, number>;
   createdBy: string;
-  splitType: 'equal' | 'exact' | 'percentage';
+  splitType: 'equal' | 'exact' | 'percentage' | 'shares';
   splitDetails: Record<string, number>;
+  splitShares?: Record<string, number>;
   category: string;
   date?: string;
   billingMonth?: string; // 'YYYY-MM'
@@ -393,9 +397,10 @@ export interface RecurringExpenseData {
   title: string;
   amount: number;
   paidBy: string;
+  paidByDetails?: Record<string, number>;
   splitBetween: string[];
   splitDetails: Record<string, number>;
-  splitType?: 'equal' | 'exact' | 'percentage';
+  splitType?: 'equal' | 'exact' | 'percentage' | 'shares';
   category?: string;
   notes?: string;
   frequency: 'weekly' | 'monthly' | 'yearly';
@@ -421,6 +426,8 @@ export interface SettlementData {
   status: 'completed' | 'pending';
   billingMonth?: string; // 'YYYY-MM'
   createdAt?: any;
+  confirmedAt?: any;
+  confirmedBy?: string;
 }
 
 export interface ActivityItem {
@@ -980,6 +987,101 @@ export const createGroupInFirestore = async (
   }
 };
 
+export const getOrCreateDirectSplitGroup = async (
+  friendUid: string,
+  friendName?: string
+): Promise<{ groupId: string; groupName: string }> => {
+  const currentUser = auth.currentUser;
+  if (!currentUser) throw new Error('User not authenticated');
+  if (!friendUid || friendUid === currentUser.uid) {
+    throw new Error('Invalid friend selected');
+  }
+
+  const directPairKey = [currentUser.uid, friendUid].sort().join('_');
+
+  const groupsQuery = query(
+    collection(db, 'groups'),
+    where('memberIds', 'array-contains', currentUser.uid)
+  );
+  const snap = await getDocs(groupsQuery);
+  const existingDoc = snap.docs
+    .map((d) => ({ ...d.data(), groupId: d.id } as GroupData))
+    .find(
+      (g) =>
+        !g.isArchived &&
+        (g.directPairKey === directPairKey ||
+          (g.isDirectSplit && g.memberIds?.length === 2 && g.memberIds.includes(friendUid)))
+    );
+
+  if (existingDoc) {
+    return {
+      groupId: existingDoc.groupId,
+      groupName: existingDoc.name,
+    };
+  }
+
+  // Fetch friendly display names for both participants
+  let myName = currentUser.displayName?.trim() || '';
+  if (!myName) {
+    try {
+      const mySnap = await getDoc(doc(db, 'users', currentUser.uid));
+      if (mySnap.exists()) myName = (mySnap.data() as UserProfile).name || '';
+    } catch {}
+  }
+
+  let resolvedFriendName = friendName?.trim() || '';
+  if (!resolvedFriendName) {
+    try {
+      const fSnap = await getDoc(doc(db, 'users', friendUid));
+      if (fSnap.exists()) resolvedFriendName = (fSnap.data() as UserProfile).name || '';
+    } catch {}
+  }
+
+  const myFirst = (myName || 'Me').split(' ')[0];
+  const friendFirst = (resolvedFriendName || 'Friend').split(' ')[0];
+  const directGroupName = `${myFirst} & ${friendFirst}`;
+
+  const now = Date.now();
+  const groupRef = doc(collection(db, 'groups'));
+  const groupData: GroupData = {
+    groupId: groupRef.id,
+    name: directGroupName,
+    groupType: 'Other',
+    isDirectSplit: true,
+    directPairKey,
+    memberIds: [currentUser.uid, friendUid],
+    membersJoinedAt: {
+      [currentUser.uid]: now,
+      [friendUid]: now,
+    },
+    memberExistingExpensesPreference: {
+      [currentUser.uid]: true,
+      [friendUid]: true,
+    },
+    createdBy: currentUser.uid,
+    createdAt: serverTimestamp(),
+  };
+
+  await setDoc(groupRef, groupData);
+
+  // Notify friend asynchronously
+  (async () => {
+    try {
+      await NotificationService.notifyUser(friendUid, {
+        type: 'GROUP_INVITE',
+        title: '1-on-1 Split Ready',
+        message: `${myName || 'Someone'} started a 1-on-1 expense split with you.`,
+        data: { groupId: groupRef.id, groupName: directGroupName },
+      });
+    } catch {}
+  })();
+
+  return {
+    groupId: groupRef.id,
+    groupName: directGroupName,
+  };
+};
+
 export const inviteUserToGroupInFirestore = async (
   groupId: string,
   newMemberUid: string,
@@ -1385,6 +1487,15 @@ export const redistributeGroupExpensesOnMemberRemoval = async (
         updatedPaidBy = newDefaultPayer;
       }
 
+      let updatedPaidByDetails = expData.paidByDetails ? { ...expData.paidByDetails } : undefined;
+      if (updatedPaidByDetails && removedMemberUid in updatedPaidByDetails) {
+        const removedPaidAmt = updatedPaidByDetails[removedMemberUid] || 0;
+        delete updatedPaidByDetails[removedMemberUid];
+        updatedPaidByDetails[newDefaultPayer] = Math.round(
+          ((updatedPaidByDetails[newDefaultPayer] || 0) + removedPaidAmt) * 100
+        ) / 100;
+      }
+
       let updatedCreatedBy = expData.createdBy;
       if (updatedCreatedBy === removedMemberUid) {
         updatedCreatedBy = newDefaultPayer;
@@ -1405,6 +1516,7 @@ export const redistributeGroupExpensesOnMemberRemoval = async (
 
       const updatePayload = {
         paidBy: updatedPaidBy,
+        ...(updatedPaidByDetails ? { paidByDetails: updatedPaidByDetails } : {}),
         createdBy: updatedCreatedBy,
         splitDetails: newSplitDetails,
         updatedAt: serverTimestamp(),
@@ -1876,8 +1988,9 @@ export const createRecurringExpenseInFirestore = async (data: {
   title: string;
   amount: number;
   paidBy: string;
+  paidByDetails?: Record<string, number>;
   splitDetails: Record<string, number>;
-  splitType?: 'equal' | 'exact' | 'percentage';
+  splitType?: 'equal' | 'exact' | 'percentage' | 'shares';
   category?: string;
   notes?: string;
   frequency: 'weekly' | 'monthly' | 'yearly';
@@ -1900,6 +2013,7 @@ export const createRecurringExpenseInFirestore = async (data: {
     title: data.title,
     amount: data.amount,
     paidBy: data.paidBy,
+    ...(data.paidByDetails ? { paidByDetails: data.paidByDetails } : {}),
     splitBetween,
     splitDetails: data.splitDetails,
     splitType: data.splitType || 'equal',
@@ -1976,6 +2090,7 @@ export const processDueRecurringExpenses = async (): Promise<void> => {
               title: rec.title,
               amount: rec.amount,
               paidBy: rec.paidBy,
+              ...(rec.paidByDetails ? { paidByDetails: rec.paidByDetails } : {}),
               createdBy: rec.createdBy,
               splitType: rec.splitType || 'equal',
               splitDetails: rec.splitDetails,
@@ -2214,15 +2329,120 @@ export const subscribeToGroupExpenses = (
 // -------------------------------------------------------------
 // SETTLEMENTS COLLECTION
 // -------------------------------------------------------------
+const hasRemainingDebtForSettlement = async (
+  groupId: string,
+  fromUserId: string,
+  toUserId: string,
+  billingMonth?: string
+): Promise<boolean> => {
+  const [groupSnap, expSnap, setSnap] = await Promise.all([
+    getDoc(doc(db, 'groups', groupId)),
+    getDocs(query(collection(db, 'expenses'), where('groupId', '==', groupId))),
+    getDocs(query(collection(db, 'settlements'), where('groupId', '==', groupId))),
+  ]);
+
+  const groupData = groupSnap.exists() ? (groupSnap.data() as GroupData) : undefined;
+  const expenses = expSnap.docs.map((d) => d.data() as ExpenseData);
+  const settlements = setSnap.docs.map((d) => ({ ...d.data(), settlementId: d.id } as SettlementData));
+
+  const profiles: Record<string, { name: string }> = {};
+  (groupData?.memberIds || []).forEach((uid) => {
+    profiles[uid] = { name: uid };
+  });
+  profiles[fromUserId] = { name: fromUserId };
+  profiles[toUserId] = { name: toUserId };
+
+  const overallDebts = simplifyDebts(
+    expenses,
+    settlements,
+    profiles,
+    groupData?.memberExistingExpensesPreference
+  );
+
+  const hasOverallDebt = overallDebts.some(
+    (d) => d.fromUserId === fromUserId && d.toUserId === toUserId && d.amount > 0.05
+  );
+  if (hasOverallDebt) return true;
+
+  if (billingMonth && billingMonth !== 'ALL') {
+    const monthExpenses = expenses.filter((e) => getExpenseBillingMonth(e) === billingMonth);
+    const monthSettlements = settlements.filter(
+      (s) => (s.billingMonth || getExpenseBillingMonth(s)) === billingMonth
+    );
+    const monthDebts = simplifyDebts(
+      monthExpenses,
+      monthSettlements,
+      profiles,
+      groupData?.memberExistingExpensesPreference
+    );
+    return monthDebts.some(
+      (d) => d.fromUserId === fromUserId && d.toUserId === toUserId && d.amount > 0.05
+    );
+  }
+
+  return false;
+};
+
 export const addSettlementToFirestore = async (settlement: Omit<SettlementData, 'settlementId' | 'createdAt'>): Promise<string> => {
   try {
     const user = auth.currentUser;
     if (!user) throw new Error('Unauthenticated');
 
+    const resolvedStatus = settlement.status || 'pending';
+
+    // Check existing pending settlements for the same group & user pair to prevent duplicates
+    const existingSnap = await getDocs(
+      query(collection(db, 'settlements'), where('groupId', '==', settlement.groupId))
+    );
+    const existingPending = existingSnap.docs
+      .map((d) => ({ ...d.data(), settlementId: d.id } as SettlementData))
+      .find(
+        (s) =>
+          s.status === 'pending' &&
+          s.fromUserId === settlement.fromUserId &&
+          s.toUserId === settlement.toUserId
+      );
+
+    if (existingPending?.settlementId) {
+      if (resolvedStatus === 'pending') {
+        // Already awaiting confirmation; avoid creating duplicate pending requests
+        return existingPending.settlementId;
+      }
+
+      if (settlement.amount < existingPending.amount - 0.05) {
+        throw new Error('PENDING_SETTLEMENT_EXISTS');
+      }
+
+      // Receiver marked settled while a pending request from the payer already exists:
+      // confirm the existing pending request instead of creating a duplicate completed record
+      await confirmSettlementInFirestore(existingPending.settlementId);
+      const remainingDelta = Math.round((settlement.amount - existingPending.amount) * 100) / 100;
+      if (remainingDelta <= 0.05) {
+        return existingPending.settlementId;
+      }
+      settlement = {
+        ...settlement,
+        amount: remainingDelta,
+      };
+    }
+
+    // Prevent recording a duplicate completed settlement if the debt is already cleared
+    if (resolvedStatus === 'completed' && !settlement.notes?.startsWith('Auto-settled')) {
+      const stillOwed = await hasRemainingDebtForSettlement(
+        settlement.groupId,
+        settlement.fromUserId,
+        settlement.toUserId,
+        settlement.billingMonth
+      );
+      if (!stillOwed) {
+        throw new Error('ALREADY_SETTLED');
+      }
+    }
+
     const settlementRef = doc(collection(db, 'settlements'));
     const settlementData = {
       ...settlement,
-      status: settlement.status || 'pending',
+      status: resolvedStatus,
       settlementId: settlementRef.id,
       billingMonth: settlement.billingMonth || getCurrentBillingMonth(),
       createdAt: serverTimestamp(),
@@ -2278,6 +2498,23 @@ export const confirmSettlementInFirestore = async (settlementId: string): Promis
 
     if (!sSnap.exists()) throw new Error('Settlement not found');
     const sData = sSnap.data() as SettlementData;
+
+    // Idempotency guard: do not process an already-completed settlement twice
+    if (sData.status === 'completed') {
+      return;
+    }
+
+    // Over-settlement guard: ensure the debt wasn't already cleared via another settlement
+    const stillOwed = await hasRemainingDebtForSettlement(
+      sData.groupId,
+      sData.fromUserId,
+      sData.toUserId,
+      sData.billingMonth
+    );
+    if (!stillOwed) {
+      await deleteDoc(sRef);
+      throw new Error('ALREADY_SETTLED');
+    }
 
     await updateDoc(sRef, {
       status: 'completed',
@@ -2365,7 +2602,10 @@ export const subscribeToGroupSettlements = (
   );
 
   return onSnapshot(q, (snap) => {
-    const settlements: SettlementData[] = snap.docs.map((d) => d.data() as SettlementData);
+    const settlements: SettlementData[] = snap.docs.map((d) => ({
+      ...d.data(),
+      settlementId: d.id,
+    } as SettlementData));
     onSettlementsUpdate(settlements);
   });
 };
@@ -2590,12 +2830,24 @@ export const getEffectiveSplitDetails = (
   return effective;
 };
 
-export const subscribeUserGroupBalances = (
+const subscribeUserGroupLedgers = (
   uid: string,
-  onBalancesUpdate: (balances: Record<string, number>) => void
+  options: {
+    excludeArchived?: boolean;
+    logTag: string;
+    onUpdate: (data: {
+      groupsMap: Map<string, GroupData>;
+      expensesMap: Map<string, ExpenseData[]>;
+      settlementsMap: Map<string, SettlementData[]>;
+    }) => void;
+  }
 ) => {
   if (!uid) {
-    onBalancesUpdate({});
+    options.onUpdate({
+      groupsMap: new Map(),
+      expensesMap: new Map(),
+      settlementsMap: new Map(),
+    });
     return () => {};
   }
 
@@ -2603,49 +2855,22 @@ export const subscribeUserGroupBalances = (
 
   let expenseUnsubscribers: (() => void)[] = [];
   let settlementUnsubscribers: (() => void)[] = [];
-  const groupExpensesMap = new Map<string, ExpenseData[]>();
-  const groupSettlementsMap = new Map<string, SettlementData[]>();
-  const userGroupsMap = new Map<string, GroupData>();
+  const groupsMap = new Map<string, GroupData>();
+  const expensesMap = new Map<string, ExpenseData[]>();
+  const settlementsMap = new Map<string, SettlementData[]>();
 
-  const recalculate = () => {
-    const groupBalances: Record<string, number> = {};
+  let currentGroupIdsKey: string | null = null;
+  let expectedSnapshots = 0;
+  const receivedInitialSnapshots = new Set<string>();
+  let initialReady = false;
 
-    userGroupsMap.forEach((groupData, gId) => {
-      let balance = 0;
-      const joinedAt = groupData?.membersJoinedAt?.[uid];
-      const includeExisting = groupData?.memberExistingExpensesPreference?.[uid] ?? true;
-      const expenses = groupExpensesMap.get(gId) || [];
-      const settlements = groupSettlementsMap.get(gId) || [];
-
-      expenses.forEach((exp) => {
-        const expTime = exp.createdAt?.seconds ? exp.createdAt.seconds * 1000 : Date.now();
-        if (!includeExisting && joinedAt && expTime < joinedAt) return;
-
-        const effectiveSplits = getEffectiveSplitDetails(exp, groupData);
-        const isPayer = exp.paidBy === uid;
-        const userShare = effectiveSplits[uid] || 0;
-
-        if (isPayer) {
-          balance += (exp.amount - userShare);
-        } else if (userShare > 0) {
-          balance -= userShare;
-        }
-      });
-
-      settlements.forEach((s) => {
-        if (s.status === 'completed' || !s.status) {
-          if (s.fromUserId === uid) {
-            balance += s.amount;
-          } else if (s.toUserId === uid) {
-            balance -= s.amount;
-          }
-        }
-      });
-
-      groupBalances[gId] = Math.round(balance * 100) / 100;
-    });
-
-    onBalancesUpdate(groupBalances);
+  const emitIfReady = () => {
+    if (!initialReady && receivedInitialSnapshots.size >= expectedSnapshots) {
+      initialReady = true;
+    }
+    if (initialReady) {
+      options.onUpdate({ groupsMap, expensesMap, settlementsMap });
+    }
   };
 
   const setupGroupListeners = (groupIds: string[]) => {
@@ -2653,11 +2878,14 @@ export const subscribeUserGroupBalances = (
     settlementUnsubscribers.forEach((u) => u());
     expenseUnsubscribers = [];
     settlementUnsubscribers = [];
-    groupExpensesMap.clear();
-    groupSettlementsMap.clear();
+    expensesMap.clear();
+    settlementsMap.clear();
+    receivedInitialSnapshots.clear();
 
     if (groupIds.length === 0) {
-      recalculate();
+      expectedSnapshots = 0;
+      initialReady = true;
+      options.onUpdate({ groupsMap, expensesMap, settlementsMap });
       return;
     }
 
@@ -2666,46 +2894,129 @@ export const subscribeUserGroupBalances = (
       chunks.push(groupIds.slice(i, i + 30));
     }
 
-    chunks.forEach((chunk) => {
+    expectedSnapshots = chunks.length * 2;
+    initialReady = false;
+
+    chunks.forEach((chunk, idx) => {
       const expQ = query(collection(db, 'expenses'), where('groupId', 'in', chunk));
       const setQ = query(collection(db, 'settlements'), where('groupId', 'in', chunk));
 
-      const unsubExp = onSnapshot(expQ, (snap) => {
-        const exps = snap.docs.map(d => d.data() as ExpenseData);
-        chunk.forEach(gId => {
-          groupExpensesMap.set(gId, exps.filter(e => e.groupId === gId));
-        });
-        recalculate();
-      }, (err) => console.warn('[UserGroupBalances] Expenses listener error:', err));
+      const unsubExp = onSnapshot(
+        expQ,
+        (snap) => {
+          const exps = snap.docs.map((d) => d.data() as ExpenseData);
+          chunk.forEach((gId) => {
+            expensesMap.set(gId, exps.filter((e) => e.groupId === gId));
+          });
+          receivedInitialSnapshots.add(`exp_${idx}`);
+          emitIfReady();
+        },
+        (err) => {
+          console.warn(`[${options.logTag}] Expenses listener error:`, err);
+          receivedInitialSnapshots.add(`exp_${idx}`);
+          emitIfReady();
+        }
+      );
 
-      const unsubSet = onSnapshot(setQ, (snap) => {
-        const sets = snap.docs.map(d => d.data() as SettlementData);
-        chunk.forEach(gId => {
-          groupSettlementsMap.set(gId, sets.filter(s => s.groupId === gId));
-        });
-        recalculate();
-      }, (err) => console.warn('[UserGroupBalances] Settlements listener error:', err));
+      const unsubSet = onSnapshot(
+        setQ,
+        (snap) => {
+          const sets = snap.docs.map((d) => ({ ...d.data(), settlementId: d.id } as SettlementData));
+          chunk.forEach((gId) => {
+            settlementsMap.set(gId, sets.filter((s) => s.groupId === gId));
+          });
+          receivedInitialSnapshots.add(`set_${idx}`);
+          emitIfReady();
+        },
+        (err) => {
+          console.warn(`[${options.logTag}] Settlements listener error:`, err);
+          receivedInitialSnapshots.add(`set_${idx}`);
+          emitIfReady();
+        }
+      );
 
       expenseUnsubscribers.push(unsubExp);
       settlementUnsubscribers.push(unsubSet);
     });
   };
 
-  const unsubGroups = onSnapshot(groupsQuery, (snap) => {
-    userGroupsMap.clear();
-    const gIds: string[] = [];
-    snap.docs.forEach((docSnap) => {
-      userGroupsMap.set(docSnap.id, docSnap.data() as GroupData);
-      gIds.push(docSnap.id);
-    });
-    setupGroupListeners(gIds);
-  }, (err) => console.warn('[UserGroupBalances] Groups listener error:', err));
+  const unsubGroups = onSnapshot(
+    groupsQuery,
+    (snap) => {
+      groupsMap.clear();
+      const gIds: string[] = [];
+      snap.docs.forEach((docSnap) => {
+        const gData = docSnap.data() as GroupData;
+        if (options.excludeArchived && gData.isArchived) return;
+        groupsMap.set(docSnap.id, gData);
+        gIds.push(docSnap.id);
+      });
+
+      const nextKey = [...gIds].sort().join(',');
+      if (currentGroupIdsKey === nextKey) {
+        if (initialReady) {
+          options.onUpdate({ groupsMap, expensesMap, settlementsMap });
+        }
+        return;
+      }
+
+      currentGroupIdsKey = nextKey;
+      setupGroupListeners(gIds);
+    },
+    (err) => console.warn(`[${options.logTag}] Groups listener error:`, err)
+  );
 
   return () => {
     unsubGroups();
     expenseUnsubscribers.forEach((u) => u());
     settlementUnsubscribers.forEach((u) => u());
   };
+};
+
+export const subscribeUserGroupBalances = (
+  uid: string,
+  onBalancesUpdate: (balances: Record<string, number>) => void
+) => {
+  return subscribeUserGroupLedgers(uid, {
+    logTag: 'UserGroupBalances',
+    onUpdate: ({ groupsMap, expensesMap, settlementsMap }) => {
+      const groupBalances: Record<string, number> = {};
+
+      groupsMap.forEach((groupData, gId) => {
+        let balance = 0;
+        const joinedAt = groupData?.membersJoinedAt?.[uid];
+        const includeExisting = groupData?.memberExistingExpensesPreference?.[uid] ?? true;
+        const expenses = expensesMap.get(gId) || [];
+        const settlements = settlementsMap.get(gId) || [];
+
+        expenses.forEach((exp) => {
+          const expTime = exp.createdAt?.seconds ? exp.createdAt.seconds * 1000 : Date.now();
+          if (!includeExisting && joinedAt && expTime < joinedAt) return;
+
+          const effectiveSplits = getEffectiveSplitDetails(exp, groupData);
+          const payers = getEffectivePayers(exp);
+          const userPaid = payers[uid] || 0;
+          const userShare = effectiveSplits[uid] || 0;
+
+          balance += (userPaid - userShare);
+        });
+
+        settlements.forEach((s) => {
+          if (s.status === 'completed' || !s.status) {
+            if (s.fromUserId === uid) {
+              balance += s.amount;
+            } else if (s.toUserId === uid) {
+              balance -= s.amount;
+            }
+          }
+        });
+
+        groupBalances[gId] = Math.round(balance * 100) / 100;
+      });
+
+      onBalancesUpdate(groupBalances);
+    },
+  });
 };
 
 // -------------------------------------------------------------
@@ -2721,117 +3032,44 @@ export const subscribeUserBalanceSummary = (
   uid: string,
   onSummaryUpdate: (summary: UserBalanceSummary) => void
 ) => {
-  if (!uid) {
-    onSummaryUpdate({ totalBalance: 0, youAreOwed: 0, youOwe: 0 });
-    return () => {};
-  }
+  return subscribeUserGroupLedgers(uid, {
+    excludeArchived: true,
+    logTag: 'BalanceSummary',
+    onUpdate: ({ groupsMap, expensesMap, settlementsMap }) => {
+      let owedSum = 0;
+      let oweSum = 0;
 
-  const groupsQuery = query(collection(db, 'groups'), where('memberIds', 'array-contains', uid));
+      groupsMap.forEach((group, groupId) => {
+        const groupExps = expensesMap.get(groupId) || [];
+        const groupSets = settlementsMap.get(groupId) || [];
 
-  let expenseUnsubscribers: (() => void)[] = [];
-  let settlementUnsubscribers: (() => void)[] = [];
-  let userGroupsMap = new Map<string, GroupData>();
-  let groupExpensesMap = new Map<string, ExpenseData[]>();
-  let groupSettlementsMap = new Map<string, SettlementData[]>();
+        const profiles: Record<string, { name: string; paymentHandle?: string; photoUrl?: string }> = {};
+        (group.memberIds || []).forEach((mId) => {
+          profiles[mId] = { name: mId === uid ? 'You' : 'Member' };
+        });
 
-  const recalculateBalances = () => {
-    let owedSum = 0;
-    let oweSum = 0;
+        const groupDebts = simplifyDebts(groupExps, groupSets, profiles, group.memberExistingExpensesPreference);
 
-    userGroupsMap.forEach((group, groupId) => {
-      const groupExps = groupExpensesMap.get(groupId) || [];
-      const groupSets = groupSettlementsMap.get(groupId) || [];
-
-      const profiles: Record<string, { name: string; paymentHandle?: string; photoUrl?: string }> = {};
-      (group.memberIds || []).forEach((mId) => {
-        profiles[mId] = { name: mId === uid ? 'You' : 'Member' };
+        groupDebts.forEach((debt) => {
+          if (debt.fromUserId === uid) {
+            oweSum += debt.amount;
+          } else if (debt.toUserId === uid) {
+            owedSum += debt.amount;
+          }
+        });
       });
 
-      const groupDebts = simplifyDebts(groupExps, groupSets, profiles, group.memberExistingExpensesPreference);
+      owedSum = Math.round(owedSum * 100) / 100;
+      oweSum = Math.round(oweSum * 100) / 100;
+      const netBalance = Math.round((owedSum - oweSum) * 100) / 100;
 
-      groupDebts.forEach((debt) => {
-        if (debt.fromUserId === uid) {
-          oweSum += debt.amount;
-        } else if (debt.toUserId === uid) {
-          owedSum += debt.amount;
-        }
+      onSummaryUpdate({
+        totalBalance: netBalance,
+        youAreOwed: owedSum,
+        youOwe: oweSum,
       });
-    });
-
-    owedSum = Math.round(owedSum * 100) / 100;
-    oweSum = Math.round(oweSum * 100) / 100;
-    const netBalance = Math.round((owedSum - oweSum) * 100) / 100;
-
-    onSummaryUpdate({
-      totalBalance: netBalance,
-      youAreOwed: owedSum,
-      youOwe: oweSum,
-    });
-  };
-
-  const setupGroupListeners = (groupIds: string[]) => {
-    // Clear old group listeners
-    expenseUnsubscribers.forEach(u => u());
-    settlementUnsubscribers.forEach(u => u());
-    expenseUnsubscribers = [];
-    settlementUnsubscribers = [];
-    groupExpensesMap.clear();
-    groupSettlementsMap.clear();
-
-    if (groupIds.length === 0) {
-      recalculateBalances();
-      return;
-    }
-
-    // Batch group IDs in chunks of 30 for Firestore 'in' queries
-    const chunks: string[][] = [];
-    for (let i = 0; i < groupIds.length; i += 30) {
-      chunks.push(groupIds.slice(i, i + 30));
-    }
-
-    chunks.forEach((chunk) => {
-      const expQ = query(collection(db, 'expenses'), where('groupId', 'in', chunk));
-      const setQ = query(collection(db, 'settlements'), where('groupId', 'in', chunk));
-
-      const unsubExp = onSnapshot(expQ, (snap) => {
-        const exps = snap.docs.map(d => d.data() as ExpenseData);
-        chunk.forEach(gId => {
-          groupExpensesMap.set(gId, exps.filter(e => e.groupId === gId));
-        });
-        recalculateBalances();
-      }, (err) => console.warn('[BalanceSummary] Expenses listener error:', err));
-
-      const unsubSet = onSnapshot(setQ, (snap) => {
-        const sets = snap.docs.map(d => d.data() as SettlementData);
-        chunk.forEach(gId => {
-          groupSettlementsMap.set(gId, sets.filter(s => s.groupId === gId));
-        });
-        recalculateBalances();
-      }, (err) => console.warn('[BalanceSummary] Settlements listener error:', err));
-
-      expenseUnsubscribers.push(unsubExp);
-      settlementUnsubscribers.push(unsubSet);
-    });
-  };
-
-  const unsubGroups = onSnapshot(groupsQuery, (snap) => {
-    userGroupsMap.clear();
-    const gIds: string[] = [];
-    snap.docs.forEach((docSnap) => {
-      const gData = docSnap.data() as GroupData;
-      if (!gData.isArchived) {
-        userGroupsMap.set(docSnap.id, gData);
-        gIds.push(docSnap.id);
-      }
-    });
-    setupGroupListeners(gIds);
-  }, (err) => console.warn('[BalanceSummary] Groups listener error:', err));
-
-  return () => {
-    unsubGroups();
-    expenseUnsubscribers.forEach(u => u());
-    settlementUnsubscribers.forEach(u => u());
-  };
+    },
+  });
 };
 
 // -------------------------------------------------------------
@@ -2900,110 +3138,54 @@ export const subscribeUserMonthlyInsights = (
   uid: string,
   onUpdate: (insights: MonthlyInsights) => void
 ) => {
-  if (!uid) return () => {};
+  return subscribeUserGroupLedgers(uid, {
+    logTag: 'MonthlyInsights',
+    onUpdate: ({ groupsMap, expensesMap, settlementsMap }) => {
+      const now = new Date();
+      const currentMonth = now.getMonth();
+      const currentYear = now.getFullYear();
 
-  const groupsQuery = query(collection(db, 'groups'), where('memberIds', 'array-contains', uid));
+      let totalPaid = 0;
+      let totalReceived = 0;
+      let largestExp = { title: 'None', amount: 0 };
 
-  let expenseUnsubscribers: (() => void)[] = [];
-  let settlementUnsubscribers: (() => void)[] = [];
-  let allExpenses: ExpenseData[] = [];
-  let allSettlements: SettlementData[] = [];
-  let activeGroupsCount = 0;
-
-  const calculate = () => {
-    const now = new Date();
-    const currentMonth = now.getMonth();
-    const currentYear = now.getFullYear();
-
-    let totalPaid = 0;
-    let totalReceived = 0;
-    let largestExp = { title: 'None', amount: 0 };
-
-    allExpenses.forEach((exp) => {
-      const expDate = parseFirestoreDate(exp.createdAt, exp.date);
-      if (expDate.getMonth() === currentMonth && expDate.getFullYear() === currentYear) {
-        // User paid for an expense
-        if (exp.paidBy === uid) {
-          totalPaid += exp.amount;
-          if (exp.amount > largestExp.amount) {
-            largestExp = { title: exp.title, amount: exp.amount };
+      expensesMap.forEach((groupExpenses) => {
+        groupExpenses.forEach((exp) => {
+          const expDate = parseFirestoreDate(exp.createdAt, exp.date);
+          if (expDate.getMonth() === currentMonth && expDate.getFullYear() === currentYear) {
+            const payers = getEffectivePayers(exp);
+            const userPaidAmt = payers[uid] || 0;
+            if (userPaidAmt > 0) {
+              totalPaid += userPaidAmt;
+              if (exp.amount > largestExp.amount) {
+                largestExp = { title: exp.title, amount: exp.amount };
+              }
+            }
           }
-        }
-      }
-    });
+        });
+      });
 
-    allSettlements.forEach((s) => {
-      const sDate = parseFirestoreDate(s.createdAt);
-      if (sDate.getMonth() === currentMonth && sDate.getFullYear() === currentYear) {
-        if (s.status === 'completed' || !s.status) {
-          if (s.toUserId === uid) {
-            totalReceived += s.amount;
+      settlementsMap.forEach((groupSettlements) => {
+        groupSettlements.forEach((s) => {
+          const sDate = parseFirestoreDate(s.createdAt);
+          if (sDate.getMonth() === currentMonth && sDate.getFullYear() === currentYear) {
+            if (s.status === 'completed' || !s.status) {
+              if (s.toUserId === uid) {
+                totalReceived += s.amount;
+              }
+            }
           }
-        }
-      }
-    });
+        });
+      });
 
-    onUpdate({
-      totalPaid,
-      totalReceived,
-      largestExpense: largestExp,
-      activeGroupsCount,
-    });
-  };
-
-  const setupGroupListeners = (groupIds: string[]) => {
-    expenseUnsubscribers.forEach((u) => u());
-    settlementUnsubscribers.forEach((u) => u());
-    expenseUnsubscribers = [];
-    settlementUnsubscribers = [];
-    allExpenses = [];
-    allSettlements = [];
-
-    if (groupIds.length === 0) {
-      calculate();
-      return;
-    }
-
-    const chunks: string[][] = [];
-    for (let i = 0; i < groupIds.length; i += 30) {
-      chunks.push(groupIds.slice(i, i + 30));
-    }
-
-    const chunkExps = new Map<number, ExpenseData[]>();
-    const chunkSets = new Map<number, SettlementData[]>();
-
-    chunks.forEach((chunk, idx) => {
-      const expQ = query(collection(db, 'expenses'), where('groupId', 'in', chunk));
-      const setQ = query(collection(db, 'settlements'), where('groupId', 'in', chunk));
-
-      const unsubExp = onSnapshot(expQ, (snap) => {
-        chunkExps.set(idx, snap.docs.map(d => d.data() as ExpenseData));
-        allExpenses = Array.from(chunkExps.values()).flat();
-        calculate();
-      }, (err) => console.warn('[MonthlyInsights] Expenses listener error:', err));
-
-      const unsubSet = onSnapshot(setQ, (snap) => {
-        chunkSets.set(idx, snap.docs.map(d => d.data() as SettlementData));
-        allSettlements = Array.from(chunkSets.values()).flat();
-        calculate();
-      }, (err) => console.warn('[MonthlyInsights] Settlements listener error:', err));
-
-      expenseUnsubscribers.push(unsubExp);
-      settlementUnsubscribers.push(unsubSet);
-    });
-  };
-
-  const unsubGroups = onSnapshot(groupsQuery, (snap) => {
-    activeGroupsCount = snap.docs.length;
-    const gIds = snap.docs.map(d => d.id);
-    setupGroupListeners(gIds);
-  }, (err) => console.warn('[MonthlyInsights] Groups listener error:', err));
-
-  return () => {
-    unsubGroups();
-    expenseUnsubscribers.forEach((u) => u());
-    settlementUnsubscribers.forEach((u) => u());
-  };
+      onUpdate({
+        totalPaid,
+        totalReceived,
+        largestExpense: largestExp,
+        activeGroupsCount: groupsMap.size,
+      });
+    },
+  });
 };
 
 // -------------------------------------------------------------

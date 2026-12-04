@@ -7,7 +7,6 @@ import {
   ScrollView,
   Switch,
   ActivityIndicator,
-  Alert,
   StatusBar as RNStatusBar,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -16,6 +15,7 @@ import { MaterialIcons } from '@expo/vector-icons';
 import { RootStackParamList } from '../navigation/types';
 import { Colors, Spacing, BorderRadius, Typography, Shadows } from '../constants/theme';
 import { useTheme } from '../context/ThemeContext';
+import { useDialog } from '../context/DialogContext';
 import { auth } from '../config/firebase';
 import { getUserProfileFromFirestore, updateUserPreferencesInFirestore } from '../services/firestoreService';
 
@@ -24,6 +24,7 @@ type Props = NativeStackScreenProps<RootStackParamList, 'NotificationSettings'>;
 export default function NotificationSettingsScreen({ navigation }: Props) {
   const currentUser = auth.currentUser;
   const { colors, isDark } = useTheme();
+  const dialog = useDialog();
 
   const [groupInvites, setGroupInvites] = useState(true);
   const [expenseAlerts, setExpenseAlerts] = useState(true);
@@ -43,7 +44,7 @@ export default function NotificationSettingsScreen({ navigation }: Props) {
           }
         })
         .catch(() => {
-          Alert.alert('Error', 'Network error, check your connection');
+          dialog.showError('Error', 'Network error, check your connection.');
         });
     }
   }, [currentUser]);

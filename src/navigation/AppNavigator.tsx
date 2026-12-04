@@ -29,6 +29,7 @@ import GroupDetailScreen from '../screens/GroupDetailScreen';
 import SettleUpScreen from '../screens/SettleUpScreen';
 import CreateGroupModal from '../screens/CreateGroupModal';
 import SettlementCenterScreen from '../screens/SettlementCenterScreen';
+import SplitwiseImportScreen from '../screens/SplitwiseImportScreen';
 import AccountScreen from '../screens/AccountScreen';
 import ProfileEditScreen from '../screens/ProfileEditScreen';
 import PaymentMethodsScreen from '../screens/PaymentMethodsScreen';
@@ -391,6 +392,7 @@ export default function AppNavigator({ onReady }: { onReady?: () => void }) {
               <Stack.Screen name="GroupDetail" component={GroupDetailScreen} />
               <Stack.Screen name="SettleUp" component={SettleUpScreen} options={{ presentation: 'modal' }} />
               <Stack.Screen name="SettlementCenter" component={SettlementCenterScreen} />
+              <Stack.Screen name="SplitwiseImport" component={SplitwiseImportScreen} />
               <Stack.Screen name="ProfileEdit" component={ProfileEditScreen} />
               <Stack.Screen name="PaymentMethods" component={PaymentMethodsScreen} />
               <Stack.Screen name="NotificationSettings" component={NotificationSettingsScreen} />

@@ -29,7 +29,10 @@ import { MediaPickerSheet } from '../components/MediaPickerSheet';
 import { useTheme } from '../context/ThemeContext';
 import { useDialog } from '../context/DialogContext';
 import ExpenseForm, { ExpenseFormData } from '../components/ExpenseForm';
+import { ReceiptScannerModal, ScannedExpensePatch } from '../components/ReceiptScannerModal';
+import { scanReceiptImageOnDevice, ScannedReceiptResult } from '../services/receiptScannerService';
 import { showInterstitialAd } from '../services/adMobService';
+import { triggerSuccessHaptic } from '../utils/haptics';
 
 type Props = NativeStackScreenProps<RootStackParamList, 'AddExpense'>;
 
@@ -44,8 +47,47 @@ export default function AddExpenseScreen({ navigation, route }: Props) {
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const [receiptUrl, setReceiptUrl] = useState('');
+  const [receiptLocalUri, setReceiptLocalUri] = useState<string | null>(null);
   const [receiptMetadata, setReceiptMetadata] = useState<any>(null);
+  const [isScanningReceipt, setIsScanningReceipt] = useState(false);
+  const [scanResult, setScanResult] = useState<ScannedReceiptResult | null>(null);
+  const [showScanModal, setShowScanModal] = useState(false);
+  const [scannedPatch, setScannedPatch] = useState<ScannedExpensePatch | null>(null);
+  const pendingScanRef = useRef(false);
   const groupOwnerRef = useRef<string | null>(null);
+
+  const runReceiptScan = async (localUri: string) => {
+    setIsScanningReceipt(true);
+    try {
+      const result = await scanReceiptImageOnDevice(localUri);
+      setScanResult(result);
+      setShowScanModal(true);
+    } catch (err: any) {
+      const message = String(err?.message || '');
+      if (message.includes("doesn't seem to be linked")) {
+        dialog.showWarning(
+          'App Rebuild Required',
+          'On-device OCR uses a native module. Rebuild/reinstall the Android app once to use Scan Bill.'
+        );
+      } else {
+        dialog.showError(
+          'Receipt Scan Failed',
+          message || 'Could not read receipt text clearly. You can fill the form manually.'
+        );
+      }
+    } finally {
+      setIsScanningReceipt(false);
+    }
+  };
+
+  const handleRequestScanReceipt = () => {
+    if (receiptLocalUri) {
+      void runReceiptScan(receiptLocalUri);
+      return;
+    }
+    pendingScanRef.current = true;
+    setIsPickerVisible(true);
+  };
 
   const {
     isUploading,
@@ -61,8 +103,15 @@ export default function AddExpenseScreen({ navigation, route }: Props) {
     onSuccess: (urls) => {
       setReceiptUrl(urls.original);
       if (urls.metadata) setReceiptMetadata(urls.metadata);
-      // OCR Architecture Placeholder:
-      // triggerOCR(urls.original).then(data => populateForm(data));
+      if (urls.localUri) {
+        setReceiptLocalUri(urls.localUri);
+        if (pendingScanRef.current) {
+          pendingScanRef.current = false;
+          void runReceiptScan(urls.localUri);
+        }
+      } else {
+        pendingScanRef.current = false;
+      }
     },
   });
 
@@ -119,6 +168,7 @@ export default function AddExpenseScreen({ navigation, route }: Props) {
           title: formData.title,
           amount: formData.amount,
           paidBy: formData.paidBy,
+          ...(formData.paidByDetails ? { paidByDetails: formData.paidByDetails } : {}),
           splitDetails: formData.splitDetails,
           splitType: formData.splitType,
           category: formData.category,
@@ -129,6 +179,7 @@ export default function AddExpenseScreen({ navigation, route }: Props) {
         });
       }
 
+      triggerSuccessHaptic();
       showInterstitialAd(() => {
         navigation.goBack();
       });
@@ -183,8 +234,18 @@ export default function AddExpenseScreen({ navigation, route }: Props) {
               members={membersForForm}
               initialData={{ paidBy: currentUser?.uid || '', receiptUrl: receiptUrl }}
               initialBillingMonth={initialBillingMonth}
-              onPickReceipt={() => setIsPickerVisible(true)}
-              onRemoveReceipt={() => setReceiptUrl('')}
+              onPickReceipt={() => {
+                pendingScanRef.current = false;
+                setIsPickerVisible(true);
+              }}
+              onRemoveReceipt={() => {
+                setReceiptUrl('');
+                setReceiptMetadata(null);
+                setReceiptLocalUri(null);
+              }}
+              onScanReceipt={handleRequestScanReceipt}
+              isScanningReceipt={isScanningReceipt}
+              scannedReceiptPatch={scannedPatch}
               onSubmit={handleSave}
               submitting={submitting}
               submitLabel="Add Expense"
@@ -202,6 +263,17 @@ export default function AddExpenseScreen({ navigation, route }: Props) {
         onGallery={pickFromGallery}
         onFiles={browseFiles}
         title="Attach Receipt"
+      />
+
+      <ReceiptScannerModal
+        visible={showScanModal}
+        result={scanResult}
+        members={membersForForm}
+        onClose={() => setShowScanModal(false)}
+        onApply={(patch) => {
+          setScannedPatch({ ...patch, nonce: Date.now() });
+          setShowScanModal(false);
+        }}
       />
     </SafeAreaView>
   );

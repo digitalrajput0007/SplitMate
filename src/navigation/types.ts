@@ -21,6 +21,7 @@ export type RootStackParamList = {
   GroupDetail: { groupId: string; groupName: string };
   SettleUp: { groupId: string; billingMonth?: string };
   SettlementCenter: undefined;
+  SplitwiseImport: undefined;
   ProfileEdit: undefined;
   PaymentMethods: undefined;
   NotificationSettings: undefined;

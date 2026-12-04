@@ -14,6 +14,21 @@ export interface SimplifiedDebt {
   amount: number;
 }
 
+export const getEffectivePayers = (exp: {
+  amount: number;
+  paidBy: string;
+  paidByDetails?: Record<string, number>;
+}): Record<string, number> => {
+  const raw = exp.paidByDetails;
+  if (raw && Object.keys(raw).length > 0) {
+    const positiveSum = Object.values(raw).reduce((s, v) => s + (v > 0 ? v : 0), 0);
+    if (positiveSum > 0.01) {
+      return raw;
+    }
+  }
+  return exp.paidBy ? { [exp.paidBy]: exp.amount || 0 } : {};
+};
+
 export const simplifyDebts = (
   expenses: ExpenseData[],
   settlements: SettlementData[],
@@ -59,8 +74,12 @@ export const simplifyDebts = (
       effectiveSplits = rawSplits;
     }
 
-    if (!(payer in netBalances)) netBalances[payer] = 0;
-    netBalances[payer] += totalAmount;
+    const payers = getEffectivePayers(exp);
+    Object.entries(payers).forEach(([payerUid, paidAmt]) => {
+      if (!payerUid || paidAmt <= 0) return;
+      if (!(payerUid in netBalances)) netBalances[payerUid] = 0;
+      netBalances[payerUid] += paidAmt;
+    });
 
     Object.entries(effectiveSplits).forEach(([memberId, share]) => {
       if (!(memberId in netBalances)) netBalances[memberId] = 0;

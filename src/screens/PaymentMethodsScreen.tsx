@@ -6,7 +6,6 @@ import {
   TouchableOpacity,
   ScrollView,
   ActivityIndicator,
-  Alert,
   StatusBar as RNStatusBar,
   Modal,
   TextInput,
@@ -17,6 +16,7 @@ import { MaterialIcons } from '@expo/vector-icons';
 import { RootStackParamList } from '../navigation/types';
 import { Spacing, BorderRadius, Typography, Shadows } from '../constants/theme';
 import { useTheme } from '../context/ThemeContext';
+import { useDialog } from '../context/DialogContext';
 import { OutlinedInput } from '../components/OutlinedInput';
 import { auth } from '../config/firebase';
 import { getCurrencyConfig } from '../services/currencyService';
@@ -32,6 +32,7 @@ export default function PaymentMethodsScreen({ navigation }: Props) {
   const currencyConfig = getCurrencyConfig();
   const currentUser = auth.currentUser;
   const { colors, isDark } = useTheme();
+  const dialog = useDialog();
 
   const [methods, setMethods] = useState<PaymentMethod[]>([]);
   const [loading, setLoading] = useState(true);
@@ -61,7 +62,7 @@ export default function PaymentMethodsScreen({ navigation }: Props) {
           }
         })
         .catch(() => {
-          Alert.alert('Error', 'Failed to load payment methods');
+          dialog.showError('Error', 'Failed to load payment methods.');
         })
         .finally(() => setLoading(false));
     }
@@ -87,7 +88,7 @@ export default function PaymentMethodsScreen({ navigation }: Props) {
 
       setMethods(updatedMethods);
     } catch (e: any) {
-      Alert.alert('Save Failed', e.message || 'Could not sync with server');
+      dialog.showError('Save Failed', e.message || 'Could not sync with server.');
     } finally {
       setSaving(false);
     }
@@ -96,7 +97,7 @@ export default function PaymentMethodsScreen({ navigation }: Props) {
   const handleAddOrUpdate = () => {
     const trimmedHandle = newHandle.trim();
     if (!validateUPI(trimmedHandle)) {
-      Alert.alert('Invalid UPI ID', 'Please enter a valid UPI ID (e.g. name@bank)');
+      dialog.showWarning('Invalid UPI ID', 'Please enter a valid UPI ID (e.g. name@bank).');
       return;
     }
 
@@ -125,20 +126,18 @@ export default function PaymentMethodsScreen({ navigation }: Props) {
   };
 
   const handleDelete = (id: string) => {
-    Alert.alert('Remove Payment Method', 'Are you sure you want to delete this UPI ID?', [
-      { text: 'Cancel', style: 'cancel' },
-      {
-        text: 'Delete',
-        style: 'destructive',
-        onPress: () => {
-          const updatedList = methods.filter(m => m.id !== id);
-          if (updatedList.length > 0 && !updatedList.find(m => m.isDefault)) {
-            updatedList[0].isDefault = true;
-          }
-          handleSaveToCloud(updatedList);
+    dialog.showConfirm(
+      'Remove Payment Method',
+      'Are you sure you want to delete this UPI ID?',
+      () => {
+        const updatedList = methods.filter(m => m.id !== id);
+        if (updatedList.length > 0 && !updatedList.find(m => m.isDefault)) {
+          updatedList[0].isDefault = true;
         }
-      }
-    ]);
+        handleSaveToCloud(updatedList);
+      },
+      { confirmText: 'Delete', destructive: true }
+    );
   };
 
   const handleSetDefault = (id: string) => {

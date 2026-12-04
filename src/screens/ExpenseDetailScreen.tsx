@@ -5,7 +5,6 @@ import {
   StyleSheet,
   TouchableOpacity,
   ScrollView,
-  Alert,
   ActivityIndicator,
   Image,
   Share,
@@ -33,6 +32,8 @@ import {
 } from '../services/firestoreService';
 import { useTheme } from '../context/ThemeContext';
 import { useDialog } from '../context/DialogContext';
+import { triggerSuccessHaptic } from '../utils/haptics';
+import { getEffectivePayers } from '../services/debtSimplifier';
 import ExpenseForm, { ExpenseFormData } from '../components/ExpenseForm';
 import { ImagePreviewModal } from '../components/ImagePreviewModal';
 import { useMediaManager } from '../hooks/useMediaManager';
@@ -138,7 +139,14 @@ export default function ExpenseDetailScreen({ navigation, route }: Props) {
   }
 
   const members = Object.entries(memberMap).map(([uid, name]) => ({ uid, name }));
-  const payerName = memberMap[expense.paidBy] || 'Unknown';
+  const payers = getEffectivePayers(expense);
+  const activePayers = Object.entries(payers).filter(([, v]) => v > 0);
+  const payerName =
+    activePayers.length > 1
+      ? activePayers
+          .map(([uid, amt]) => `${memberMap[uid] || 'Member'} (${formatCurrency(amt)})`)
+          .join(' & ')
+      : memberMap[expense.paidBy] || 'Unknown';
   const isCreator = (expense.createdBy || expense.paidBy) === currentUser?.uid;
 
   const handleUpdate = async (formData: ExpenseFormData) => {
@@ -183,9 +191,10 @@ export default function ExpenseDetailScreen({ navigation, route }: Props) {
     setSendingComment(true);
     try {
       await addCommentToExpense(expense.expenseId, newComment);
+      triggerSuccessHaptic();
       setNewComment('');
     } catch (e) {
-      Alert.alert('Error', 'Failed to add comment');
+      dialog.showError('Error', 'Failed to add comment.');
     } finally {
       setSendingComment(false);
     }
@@ -281,12 +290,16 @@ export default function ExpenseDetailScreen({ navigation, route }: Props) {
           <View style={styles.section}>
             <Text style={[styles.sectionTitle, { color: colors.onBackground }]}>Split Breakdown</Text>
             <View style={[styles.breakdownList, { backgroundColor: colors.surfaceContainerLowest, borderColor: colors.divider }]}>
-              {Object.entries(expense.splitDetails || {}).map(([memberId, share], index, arr) => {
+              {Object.entries(expense.splitDetails || {})
+                .filter(([, share]) => share > 0)
+                .map(([memberId, share], index, arr) => {
                 const mName = memberMap[memberId] || 'Member';
                 return (
                   <View key={memberId} style={[styles.breakdownRow, index !== arr.length - 1 && { borderBottomWidth: 1, borderBottomColor: colors.divider }]}>
                     <Text style={[styles.memberName, { color: colors.onSurface }]}>
-                      {memberId === expense.paidBy ? `${mName} (Paid Total)` : mName}
+                      {(payers[memberId] || 0) > 0
+                        ? `${mName} (Paid ${formatCurrency(payers[memberId])})`
+                        : mName}
                     </Text>
                     <Text style={[styles.memberShare, { color: colors.primary }]}>{formatCurrency(share)}</Text>
                   </View>

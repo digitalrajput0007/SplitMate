@@ -5,15 +5,17 @@ import { Typography, Spacing, BorderRadius, Shadows } from '../theme';
 import { useTheme } from '../context/ThemeContext';
 import { MonthlyInsights, ExpenseData, SettlementData } from '../services/firestoreService';
 import { formatCurrency } from '../services/currencyService';
+import { M3Skeleton } from './M3Skeleton';
 
 export interface SmartInsightProps {
   insights: MonthlyInsights;
+  loading?: boolean;
   expenses?: ExpenseData[];
   settlements?: SettlementData[];
   onPress?: () => void;
 }
 
-export function SmartInsight({ insights, onPress }: SmartInsightProps) {
+export function SmartInsight({ insights, loading = false, onPress }: SmartInsightProps) {
   const { colors } = useTheme();
 
   const currentMonthName = new Date().toLocaleString('default', { month: 'long' });
@@ -76,12 +78,21 @@ export function SmartInsight({ insights, onPress }: SmartInsightProps) {
         {/* Paid / Outflow Metric */}
         <View style={styles.metricCol}>
           <Text style={[styles.metricLabel, { color: colors.onSurfaceVariant }]}>YOU PAID</Text>
-          <Text style={[styles.metricValue, { color: colors.onSurface }]} numberOfLines={1} adjustsFontSizeToFit>
-            {formatCurrency(insights?.totalPaid || 0)}
-          </Text>
-          <Text style={[styles.metricSub, { color: colors.onSurfaceVariant }]} numberOfLines={1}>
-            {activeGroupsLabel}
-          </Text>
+          {loading ? (
+            <>
+              <M3Skeleton width={88} height={22} style={{ marginVertical: 2 }} />
+              <M3Skeleton width={76} height={12} />
+            </>
+          ) : (
+            <>
+              <Text style={[styles.metricValue, { color: colors.onSurface }]} numberOfLines={1} adjustsFontSizeToFit>
+                {formatCurrency(insights?.totalPaid || 0)}
+              </Text>
+              <Text style={[styles.metricSub, { color: colors.onSurfaceVariant }]} numberOfLines={1}>
+                {activeGroupsLabel}
+              </Text>
+            </>
+          )}
         </View>
 
         {/* Divider */}
@@ -90,19 +101,28 @@ export function SmartInsight({ insights, onPress }: SmartInsightProps) {
         {/* Received / Recovered Metric */}
         <View style={styles.metricCol}>
           <Text style={[styles.metricLabel, { color: colors.onSurfaceVariant }]}>SETTLED / RECEIVED</Text>
-          <Text
-            style={[
-              styles.metricValue,
-              { color: hasReceived ? colors.positive : colors.onSurface },
-            ]}
-            numberOfLines={1}
-            adjustsFontSizeToFit
-          >
-            {formatCurrency(insights?.totalReceived || 0)}
-          </Text>
-          <Text style={[styles.metricSub, { color: colors.onSurfaceVariant }]} numberOfLines={1}>
-            {hasReceived ? 'Recovered' : 'Settled up'}
-          </Text>
+          {loading ? (
+            <>
+              <M3Skeleton width={88} height={22} style={{ marginVertical: 2 }} />
+              <M3Skeleton width={64} height={12} />
+            </>
+          ) : (
+            <>
+              <Text
+                style={[
+                  styles.metricValue,
+                  { color: hasReceived ? colors.positive : colors.onSurface },
+                ]}
+                numberOfLines={1}
+                adjustsFontSizeToFit
+              >
+                {formatCurrency(insights?.totalReceived || 0)}
+              </Text>
+              <Text style={[styles.metricSub, { color: colors.onSurfaceVariant }]} numberOfLines={1}>
+                {hasReceived ? 'Recovered' : 'Settled up'}
+              </Text>
+            </>
+          )}
         </View>
       </View>
 
@@ -117,9 +137,13 @@ export function SmartInsight({ insights, onPress }: SmartInsightProps) {
         ]}
       >
         <MaterialIcons name="lightbulb" size={16} color={colors.primary} style={{ marginTop: 1 }} />
-        <Text style={[styles.insightPillText, { color: colors.onSurface }]} numberOfLines={2}>
-          {insightText}
-        </Text>
+        {loading ? (
+          <M3Skeleton width="82%" height={14} style={{ marginVertical: 1 }} />
+        ) : (
+          <Text style={[styles.insightPillText, { color: colors.onSurface }]} numberOfLines={2}>
+            {insightText}
+          </Text>
+        )}
       </View>
     </TouchableOpacity>
   );

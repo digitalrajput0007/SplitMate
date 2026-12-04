@@ -34,6 +34,7 @@ import { useMediaManager } from '../hooks/useMediaManager';
 import { MediaPickerSheet } from '../components/MediaPickerSheet';
 import { SmartImage } from '../components/SmartImage';
 import { showInterstitialAd } from '../services/adMobService';
+import { triggerSuccessHaptic } from '../utils/haptics';
 
 type Props = NativeStackScreenProps<RootStackParamList, 'CreateGroup'>;
 
@@ -265,6 +266,7 @@ export default function CreateGroupModal({ navigation }: Props) {
       });
 
       setCreatedGroupId(newId);
+      triggerSuccessHaptic();
       setCreating(false);
       showInterstitialAd(() => {
         setCurrentStep(4);

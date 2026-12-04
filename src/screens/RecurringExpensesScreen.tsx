@@ -8,7 +8,6 @@ import {
   Switch,
   Modal,
   TextInput,
-  Alert,
   StatusBar as RNStatusBar,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -16,10 +15,12 @@ import { MaterialIcons } from '@expo/vector-icons';
 import { useNavigation } from '@react-navigation/native';
 import { Colors, Spacing, Typography, BorderRadius, Shadows } from '../constants/theme';
 import { useTheme } from '../context/ThemeContext';
+import { useDialog } from '../context/DialogContext';
 
 export default function RecurringExpensesScreen() {
   const navigation = useNavigation();
   const { colors, isDark } = useTheme();
+  const dialog = useDialog();
 
   const [subscriptions, setSubscriptions] = useState([
     { id: '1', title: 'Airtel Broadband', cycle: 'Monthly', nextDate: 'Aug 10', amount: 1199, splitWith: 'Flatmates (4)', active: true },
@@ -50,7 +51,7 @@ export default function RecurringExpensesScreen() {
 
   const handleSaveSub = () => {
     if (!title.trim() || !amount.trim()) {
-      Alert.alert('Required', 'Please fill in subscription title and amount.');
+      dialog.showWarning('Required', 'Please fill in subscription title and amount.');
       return;
     }
 

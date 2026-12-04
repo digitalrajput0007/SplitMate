@@ -1,8 +1,8 @@
 import { useState } from 'react';
-import { Alert } from 'react-native';
 import * as ImagePicker from 'expo-image-picker';
 import { mediaService } from '../services/media/mediaService';
 import { imageProcessor } from '../services/media/imageProcessor';
+import { globalDialog } from '../context/DialogContext';
 import * as Crypto from 'expo-crypto';
 
 export type MediaPurpose = 'profile' | 'group' | 'receipt';
@@ -10,7 +10,7 @@ export type MediaPurpose = 'profile' | 'group' | 'receipt';
 interface UseMediaManagerOptions {
   purpose: MediaPurpose;
   id: string; // userId or groupId
-  onSuccess: (urls: { original: string; thumbnail?: string; metadata?: any }) => void;
+  onSuccess: (urls: { original: string; thumbnail?: string; localUri?: string; metadata?: any }) => void;
   previousUrls?: { original?: string; thumbnail?: string };
 }
 
@@ -35,7 +35,7 @@ export function useMediaManager({ purpose, id, onSuccess, previousUrls }: UseMed
       const { size, exists } = await mediaService.getInfo(uri);
       if (!exists) throw new Error('File not found');
       if (size > 20 * 1024 * 1024) {
-        Alert.alert('File Too Large', 'Maximum allowed size is 20MB.');
+        globalDialog.showWarning('File Too Large', 'Maximum allowed size is 20MB.');
         return;
       }
 
@@ -55,6 +55,7 @@ export function useMediaManager({ purpose, id, onSuccess, previousUrls }: UseMed
 
         onSuccess({
           original: downloadUrl,
+          localUri: processed.uri,
           metadata: { ...processed, fileSize: size, createdAt: Date.now() }
         });
       } else {
@@ -92,7 +93,7 @@ export function useMediaManager({ purpose, id, onSuccess, previousUrls }: UseMed
 
     } catch (error) {
       console.error('MediaManager: Global Failure', error);
-      Alert.alert('Upload Error', 'We could not process your image. Please try again.');
+      globalDialog.showError('Upload Error', 'We could not process your image. Please try again.');
     } finally {
       setIsUploading(false);
       setProgress(100);
@@ -117,7 +118,7 @@ export function useMediaManager({ purpose, id, onSuccess, previousUrls }: UseMed
   const takePhoto = async () => {
     try {
       const { status } = await ImagePicker.requestCameraPermissionsAsync();
-      if (status !== 'granted') return Alert.alert('Error', 'Camera access denied');
+      if (status !== 'granted') return globalDialog.showWarning('Permission Needed', 'Camera access denied.');
 
       const isReceipt = purpose === 'receipt';
       const result = await ImagePicker.launchCameraAsync({
@@ -129,7 +130,7 @@ export function useMediaManager({ purpose, id, onSuccess, previousUrls }: UseMed
       if (!result.canceled) handleMediaSelection(result.assets[0].uri);
     } catch (e) {
       console.error('takePhoto error:', e);
-      Alert.alert('Error', 'Unable to access camera.');
+      globalDialog.showError('Error', 'Unable to access camera.');
     }
   };
 
@@ -146,7 +147,7 @@ export function useMediaManager({ purpose, id, onSuccess, previousUrls }: UseMed
       if (!result.canceled) handleMediaSelection(result.assets[0].uri);
     } catch (e) {
       console.error('pickFromGallery error:', e);
-      Alert.alert('Error', 'Unable to access gallery.');
+      globalDialog.showError('Error', 'Unable to access gallery.');
     }
   };
 

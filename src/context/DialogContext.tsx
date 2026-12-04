@@ -14,6 +14,7 @@ import {
 import { MaterialIcons } from '@expo/vector-icons';
 import { useTheme } from './ThemeContext';
 import { BorderRadius, Spacing, Typography, Shadows } from '../theme';
+import { triggerLightHaptic, triggerSuccessHaptic, triggerWarningHaptic } from '../utils/haptics';
 
 const { width: SCREEN_WIDTH } = Dimensions.get('window');
 
@@ -198,6 +199,10 @@ export const DialogProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   }, [backdropOpacity, dialogScale, dialogOpacity]);
 
   const showDialog = useCallback((options: DialogOptions) => {
+    if (options.type === 'success') triggerSuccessHaptic();
+    else if (options.type === 'warning' || options.type === 'error') triggerWarningHaptic();
+    else triggerLightHaptic();
+
     setConfig(options);
     setVisible(true);
     // Slight tick to ensure modal mounts before animation runs

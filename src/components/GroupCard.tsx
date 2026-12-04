@@ -4,6 +4,7 @@ import { MaterialIcons, Ionicons } from '@expo/vector-icons';
 import { Colors, Spacing, BorderRadius, Typography, Shadows } from '../theme';
 import { useTheme } from '../context/ThemeContext';
 import { SmartImage } from './SmartImage';
+import { M3Skeleton } from './M3Skeleton';
 
 export interface GroupCardProps {
   name: string;
@@ -13,6 +14,7 @@ export interface GroupCardProps {
   members: Array<{ name: string; uri?: string; thumbnailUri?: string }>;
   balanceLabel: 'owed' | 'owe' | 'settled';
   balanceAmount: string;
+  balanceLoading?: boolean;
   onPress: () => void;
   role?: 'owner' | 'member';
   lastActivity?: string;
@@ -34,6 +36,7 @@ export const GroupCard = React.memo(function GroupCard({
   members,
   balanceLabel,
   balanceAmount,
+  balanceLoading = false,
   onPress,
   role,
   lastActivity,
@@ -139,19 +142,28 @@ export const GroupCard = React.memo(function GroupCard({
 
         {/* Balance Section */}
         <View style={styles.balanceSection}>
-          <Text style={[styles.balanceLabelText, { color: colors.onSurfaceVariant }]}>
-            {balanceLabel === 'settled' ? 'Settled Up' : balanceLabel === 'owed' ? 'You are owed' : 'You owe'}
-          </Text>
-          <Text
-            style={[
-              styles.balanceAmountText,
-              isPositive && { color: colors.positive },
-              isNegative && { color: colors.error },
-              balanceLabel === 'settled' && { color: colors.outline },
-            ]}
-          >
-            {balanceAmount}
-          </Text>
+          {balanceLoading ? (
+            <>
+              <M3Skeleton width={56} height={11} style={{ marginBottom: 4 }} />
+              <M3Skeleton width={70} height={16} />
+            </>
+          ) : (
+            <>
+              <Text style={[styles.balanceLabelText, { color: colors.onSurfaceVariant }]}>
+                {balanceLabel === 'settled' ? 'Settled Up' : balanceLabel === 'owed' ? 'You are owed' : 'You owe'}
+              </Text>
+              <Text
+                style={[
+                  styles.balanceAmountText,
+                  isPositive && { color: colors.positive },
+                  isNegative && { color: colors.error },
+                  balanceLabel === 'settled' && { color: colors.outline },
+                ]}
+              >
+                {balanceAmount}
+              </Text>
+            </>
+          )}
         </View>
       </View>
     </TouchableOpacity>

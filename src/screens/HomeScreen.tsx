@@ -10,7 +10,6 @@ import {
   ActivityIndicator,
   InteractionManager,
   Animated,
-  Alert,
 } from 'react-native';
 import { useNavigation } from '@react-navigation/native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -49,15 +48,18 @@ import {
 } from '../services/firestoreService';
 import { useUserGroups } from '../hooks/useUserGroups';
 import { useHomeActions } from '../hooks/useHomeActions';
+import { useDialog } from '../context/DialogContext';
+import { triggerSuccessHaptic, triggerWarningHaptic } from '../utils/haptics';
 
 export default function HomeScreen() {
   const navigation = useNavigation<any>();
   const insets = useSafeAreaInsets();
   const { colors, isDark } = useTheme();
+  const dialog = useDialog();
 
   const currentUser = auth.currentUser;
-  const { groups, groupBalances, loading: groupsLoading } = useUserGroups();
-  const { actionState, invites, reminders, pendingConfirmations, balance } = useHomeActions(groups.length);
+  const { groups, groupBalances, loading: groupsLoading, balancesLoading: groupBalancesLoading } = useUserGroups();
+  const { actionState, invites, reminders, pendingConfirmations, balance, loading: balanceLoading } = useHomeActions(groups.length);
 
   const [firstName, setFirstName] = useState('');
   const [userPhoto, setUserPhoto] = useState(currentUser?.photoURL || '');
@@ -73,8 +75,9 @@ export default function HomeScreen() {
     largestExpense: { title: 'None', amount: 0 },
     activeGroupsCount: 0,
   });
-  const [showNoGroupsDialog, setShowNoGroupsDialog] = useState(false);
+  const [insightsLoading, setInsightsLoading] = useState(true);
   const [showSelectGroupSheet, setShowSelectGroupSheet] = useState(false);
+  const [processingSettlementId, setProcessingSettlementId] = useState<string | null>(null);
 
   // Trigger background process for due recurring expenses idempotently
   useEffect(() => {
@@ -135,48 +138,60 @@ export default function HomeScreen() {
     return () => unsubs.forEach((u) => u());
   }, [groups, recentActivities, unreadNotifications, pendingConfirmations]);
 
-  // Dashboard Subscriptions
+  // User-level Dashboard Subscriptions (Notifications, Insights, Profile)
+  useEffect(() => {
+    if (!currentUser?.uid) {
+      setInsightsLoading(false);
+      return;
+    }
+
+    setInsightsLoading(true);
+    const unsubNotifications = subscribeToNotifications(currentUser.uid, (notifList) => {
+      setUnreadNotifications(notifList.filter(n => !n.isRead && !n.read));
+    });
+
+    const unsubInsights = subscribeUserMonthlyInsights(currentUser.uid, (insights) => {
+      setMonthlyInsights(insights);
+      setInsightsLoading(false);
+    });
+
+    const unsubProfile = subscribeToUserProfile(currentUser.uid, (data) => {
+      if (data) {
+        if (data.name) setFirstName(data.name.split(' ')[0]);
+        setUserPhoto(data.photoUrl || '');
+        setUserPhotoThumb(data.photoThumbnailUrl || '');
+        setAllUsersMap((prev) => {
+          const next = new Map(prev);
+          next.set(currentUser.uid, data);
+          return next;
+        });
+      }
+    });
+
+    return () => {
+      unsubNotifications();
+      unsubInsights();
+      unsubProfile();
+    };
+  }, [currentUser?.uid]);
+
+  // Activity Feed Subscription (depends on group IDs)
+  const groupIdsKey = useMemo(() => groups.map(g => g.groupId).sort().join(','), [groups]);
   useEffect(() => {
     if (!currentUser?.uid) return;
 
     let unsubActivity: (() => void) | undefined;
-    let unsubNotifications: (() => void) | undefined;
-    let unsubInsights: (() => void) | undefined;
-    let unsubProfile: (() => void) | undefined;
-
     const task = InteractionManager.runAfterInteractions(() => {
       unsubActivity = subscribeUserActivityFeed(groups.map(g => g.groupId), (activities) => {
         setRecentActivities(activities.slice(0, 5));
-      });
-
-      unsubNotifications = subscribeToNotifications(currentUser.uid, (notifList) => {
-        setUnreadNotifications(notifList.filter(n => !n.isRead && !n.read));
-      });
-
-      unsubInsights = subscribeUserMonthlyInsights(currentUser.uid, setMonthlyInsights);
-
-      unsubProfile = subscribeToUserProfile(currentUser.uid, (data) => {
-        if (data) {
-          if (data.name) setFirstName(data.name.split(' ')[0]);
-          setUserPhoto(data.photoUrl || '');
-          setUserPhotoThumb(data.photoThumbnailUrl || '');
-          setAllUsersMap((prev) => {
-            const next = new Map(prev);
-            next.set(currentUser.uid, data);
-            return next;
-          });
-        }
       });
     });
 
     return () => {
       task.cancel();
       if (unsubActivity) unsubActivity();
-      if (unsubNotifications) unsubNotifications();
-      if (unsubInsights) unsubInsights();
-      if (unsubProfile) unsubProfile();
     };
-  }, [currentUser?.uid, groups.length]);
+  }, [currentUser?.uid, groupIdsKey]);
 
   const handleActionCTA = () => {
     switch (actionState.priority) {
@@ -199,7 +214,23 @@ export default function HomeScreen() {
 
   const handleAddExpensePress = () => {
     if (groups.length === 0) {
-      setShowNoGroupsDialog(true);
+      dialog.showDialog({
+        title: 'Start Splitting',
+        message: 'Choose a friend for a quick 1-on-1 split, or create a shared group.',
+        type: 'info',
+        actions: [
+          {
+            text: 'Split 1-on-1',
+            variant: 'outline',
+            onPress: () => navigation.navigate('Contacts'),
+          },
+          {
+            text: 'Create Group',
+            variant: 'primary',
+            onPress: () => navigation.navigate('CreateGroup'),
+          },
+        ],
+      });
     } else if (groups.length === 1) {
       navigation.navigate('AddExpense', { groupId: groups[0].groupId, groupName: groups[0].name });
     } else {
@@ -208,12 +239,35 @@ export default function HomeScreen() {
   };
 
   const handleConfirmPayment = async (s: SettlementData) => {
-    if (!s.settlementId) return;
+    if (!s.settlementId || processingSettlementId === s.settlementId) return;
+    setProcessingSettlementId(s.settlementId);
     try {
       await confirmSettlementInFirestore(s.settlementId);
-      Alert.alert('Settlement Confirmed', 'The balance has been updated.');
+      triggerSuccessHaptic();
+      dialog.showSuccess('Settlement Confirmed', 'The balance has been updated.');
+    } catch (e: any) {
+      if (e?.message === 'ALREADY_SETTLED') {
+        dialog.showAlert('Already Settled', 'This balance has already been settled.');
+      } else {
+        console.log('Error confirming settlement:', e);
+        dialog.showError('Error', 'Could not confirm settlement. Please try again.');
+      }
+    } finally {
+      setProcessingSettlementId(null);
+    }
+  };
+
+  const handleRejectPayment = async (s: SettlementData) => {
+    if (!s.settlementId || processingSettlementId === s.settlementId) return;
+    setProcessingSettlementId(s.settlementId);
+    try {
+      await rejectSettlementInFirestore(s.settlementId);
+      triggerWarningHaptic();
     } catch (e) {
-      console.log('Error confirming settlement:', e);
+      console.error('Error rejecting settlement:', e);
+      dialog.showError('Error', 'Could not decline settlement. Please try again.');
+    } finally {
+      setProcessingSettlementId(null);
     }
   };
 
@@ -319,6 +373,7 @@ export default function HomeScreen() {
           totalBalance={balance.totalBalance}
           youAreOwed={balance.youAreOwed}
           youOwe={balance.youOwe}
+          loading={balanceLoading}
           onSettlePress={() => navigation.navigate('SettlementCenter')}
           onWalletPress={() => navigation.navigate('PaymentMethods')}
         />
@@ -524,9 +579,10 @@ export default function HomeScreen() {
             <View style={{ gap: Spacing.sm }}>
               {pendingConfirmations.map((s) => {
                 const fromUser = allUsersMap.get(s.fromUserId);
-                const fromName = fromUser?.name || 'A friend';
+                const fromName = fromUser?.name || s.fromName || 'A friend';
                 const fromPhoto = fromUser?.photoUrl;
                 const fromPhotoThumb = fromUser?.photoThumbnailUrl;
+                const isProcessing = processingSettlementId === s.settlementId;
 
                 return (
                   <View
@@ -554,24 +610,22 @@ export default function HomeScreen() {
                     </View>
                     <View style={styles.alertActions}>
                       <TouchableOpacity
-                        style={[styles.alertActionBtn, { backgroundColor: colors.error }]}
-                        onPress={async () => {
-                          if (s.settlementId) {
-                            try {
-                              await rejectSettlementInFirestore(s.settlementId);
-                            } catch (e) {
-                              console.error('Error rejecting settlement:', e);
-                            }
-                          }
-                        }}
+                        style={[styles.alertActionBtn, { backgroundColor: colors.error, opacity: isProcessing ? 0.6 : 1 }]}
+                        disabled={isProcessing}
+                        onPress={() => handleRejectPayment(s)}
                       >
                         <Ionicons name="close" size={18} color="#FFFFFF" />
                       </TouchableOpacity>
                       <TouchableOpacity
-                        style={[styles.alertActionBtn, { backgroundColor: colors.positive }]}
+                        style={[styles.alertActionBtn, { backgroundColor: colors.positive, opacity: isProcessing ? 0.6 : 1 }]}
+                        disabled={isProcessing}
                         onPress={() => handleConfirmPayment(s)}
                       >
-                        <Ionicons name="checkmark" size={18} color="#FFFFFF" />
+                        {isProcessing ? (
+                          <ActivityIndicator size="small" color="#FFFFFF" />
+                        ) : (
+                          <Ionicons name="checkmark" size={18} color="#FFFFFF" />
+                        )}
                       </TouchableOpacity>
                     </View>
                   </View>
@@ -585,6 +639,7 @@ export default function HomeScreen() {
         <View style={styles.sectionContainer}>
           <SmartInsight
             insights={monthlyInsights}
+            loading={insightsLoading}
             onPress={() => navigation.navigate('MainTabs', { screen: 'AnalyticsTab' })}
           />
         </View>
@@ -631,6 +686,7 @@ export default function HomeScreen() {
                     })}
                     balanceLabel={balLabel}
                     balanceAmount={balFormatted}
+                    balanceLoading={groupBalancesLoading}
                     onPress={() =>
                       navigation.navigate('GroupDetail', {
                         groupId: group.groupId,
@@ -740,19 +796,6 @@ export default function HomeScreen() {
         </View>
       </ScrollView>
 
-      {/* Dialog for No Groups */}
-      <M3Dialog
-        visible={showNoGroupsDialog}
-        title="No Groups Found"
-        message="You need to create a group before adding shared expenses."
-        confirmLabel="Create Group"
-        onConfirm={() => {
-          setShowNoGroupsDialog(false);
-          navigation.navigate('CreateGroup');
-        }}
-        onDismiss={() => setShowNoGroupsDialog(false)}
-      />
-
       {/* Select Group Bottom Sheet */}
       <M3BottomSheet
         visible={showSelectGroupSheet}
@@ -796,6 +839,17 @@ export default function HomeScreen() {
               </View>
             </TouchableOpacity>
           ))}
+
+          <TouchableOpacity
+            style={[styles.sheetAddBtn, { borderColor: colors.primary, backgroundColor: colors.surfaceContainerLow }]}
+            onPress={() => {
+              setShowSelectGroupSheet(false);
+              navigation.navigate('Contacts');
+            }}
+          >
+            <MaterialIcons name="person-add-alt-1" size={20} color={colors.primary} />
+            <Text style={[styles.sheetAddText, { color: colors.primary }]}>Split 1-on-1 with a Friend</Text>
+          </TouchableOpacity>
 
           <TouchableOpacity
             style={[styles.sheetAddBtn, { borderColor: colors.primary, backgroundColor: colors.surfaceContainerLow }]}

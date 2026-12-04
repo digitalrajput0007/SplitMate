@@ -6,7 +6,6 @@ import {
   TouchableOpacity,
   ScrollView,
   Linking,
-  Alert,
   StatusBar as RNStatusBar,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -14,14 +13,16 @@ import { MaterialIcons } from '@expo/vector-icons';
 import { useNavigation } from '@react-navigation/native';
 import { Colors, Spacing, Typography, BorderRadius, Shadows } from '../constants/theme';
 import { useTheme } from '../context/ThemeContext';
+import { useDialog } from '../context/DialogContext';
 
 export default function ContactUsScreen() {
   const navigation = useNavigation();
   const { colors, isDark } = useTheme();
+  const dialog = useDialog();
 
   const handleEmailPress = () => {
     Linking.openURL('mailto:support@fyndralabs.com?subject=Support%20Request').catch(() => {
-      Alert.alert('Error', 'Unable to open email client.');
+      dialog.showError('Error', 'Unable to open email client.');
     });
   };
 

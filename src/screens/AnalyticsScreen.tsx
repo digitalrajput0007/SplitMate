@@ -28,6 +28,7 @@ import {
   subscribeToUserProfile,
   UserProfile,
 } from '../services/firestoreService';
+import { getEffectivePayers } from '../services/debtSimplifier';
 import {
   parseFirestoreDate,
   formatFirestoreDate,
@@ -186,6 +187,11 @@ export default function AnalyticsScreen() {
 
     allExpenses.forEach((exp) => {
       if (exp.paidBy) uidsToFetch.add(exp.paidBy);
+      if (exp.paidByDetails) {
+        Object.keys(exp.paidByDetails).forEach((uid) => {
+          if (uid) uidsToFetch.add(uid);
+        });
+      }
       if (exp.splitDetails) {
         Object.keys(exp.splitDetails).forEach((uid) => {
           if (uid) uidsToFetch.add(uid);
@@ -364,9 +370,8 @@ export default function AnalyticsScreen() {
       const expAmount = Number(exp.amount) || 0;
       totalSpending += expAmount;
 
-      if (exp.paidBy === currentUid) {
-        youPaid += expAmount;
-      }
+      const payers = getEffectivePayers(exp);
+      youPaid += Number(payers[currentUid]) || 0;
 
       if (currentUid && !isExcludedPreJoin && effectiveSplits[currentUid] !== undefined) {
         yourShare += Number(effectiveSplits[currentUid]) || 0;
@@ -468,10 +473,11 @@ export default function AnalyticsScreen() {
     }
 
     filteredExpenses.forEach((exp) => {
-      // 1. Accumulate Paid
-      const payerUid = exp.paidBy;
-      if (payerUid) {
-        const name = resolveMemberName(payerUid, exp.paidByName || 'Member');
+      // 1. Accumulate Paid (supports single & multiple payers)
+      const payers = getEffectivePayers(exp);
+      Object.entries(payers).forEach(([payerUid, paidAmt]) => {
+        if (!payerUid || Number(paidAmt) <= 0) return;
+        const name = resolveMemberName(payerUid, payerUid === exp.paidBy ? (exp.paidByName || 'Member') : 'Member');
         const { photoUrl, photoThumbnailUrl } = resolveMemberPhoto(payerUid);
         const existing = memberMap.get(payerUid) || {
           paid: 0,
@@ -481,9 +487,9 @@ export default function AnalyticsScreen() {
           photoThumbnailUrl,
           isCurrentUser: payerUid === currentUid,
         };
-        existing.paid += Number(exp.amount) || 0;
+        existing.paid += Number(paidAmt) || 0;
         memberMap.set(payerUid, existing);
-      }
+      });
 
       // 2. Accumulate Share
       const group = groupMap.get(exp.groupId);
