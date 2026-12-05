@@ -12,6 +12,7 @@ export function useUserGroups() {
   const [groupBalances, setGroupBalances] = useState<Record<string, number>>({});
   const [loading, setLoading] = useState(true);
   const [balancesLoading, setBalancesLoading] = useState(true);
+  const [refreshKey, setRefreshKey] = useState(0);
 
   useEffect(() => {
     if (!currentUser?.uid) {
@@ -37,7 +38,7 @@ export function useUserGroups() {
       unsubGroups();
       unsubGroupBalances();
     };
-  }, [currentUser]);
+  }, [currentUser, refreshKey]);
 
   const activeGroups = useMemo(() => {
     return allGroups.filter(g => !g.isArchived);
@@ -48,7 +49,7 @@ export function useUserGroups() {
   }, [allGroups]);
 
   const refreshGroups = () => {
-    setLoading(true);
+    setRefreshKey((k) => k + 1);
   };
 
   return {

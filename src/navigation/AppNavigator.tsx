@@ -1,5 +1,5 @@
 import React from 'react';
-import { View, ActivityIndicator, Text, StyleSheet, Platform } from 'react-native';
+import { View, ActivityIndicator, Text, StyleSheet, Platform, Linking } from 'react-native';
 import { NavigationContainer, DefaultTheme, DarkTheme } from '@react-navigation/native';
 import { createNativeStackNavigator } from '@react-navigation/native-stack';
 import { createBottomTabNavigator, BottomTabBar } from '@react-navigation/bottom-tabs';
@@ -173,7 +173,13 @@ function MainTabNavigator() {
   );
 }
 
-import { subscribeToUserProfile } from '../services/firestoreService';
+import {
+  subscribeToUserProfile,
+  extractInviteCodeFromInput,
+  findGroupByInviteCode,
+  joinGroupByInviteCode,
+} from '../services/firestoreService';
+import { globalDialog } from '../context/DialogContext';
 import { NotificationService } from '../services/NotificationService';
 
 import { createNavigationContainerRef } from '@react-navigation/native';
@@ -187,6 +193,64 @@ export default function AppNavigator({ onReady }: { onReady?: () => void }) {
   const [user, setUser] = React.useState<User | null>(null);
   const [userStatus, setUserStatus] = React.useState<{ isVerified: boolean; hasProfile: boolean } | null>(null);
   const [hasSeenOnboarding, setHasSeenOnboarding] = React.useState<boolean | null>(null);
+  const pendingJoinCodeRef = React.useRef<string | null>(null);
+  const handlingInviteRef = React.useRef(false);
+
+  const tryProcessPendingInvite = React.useCallback(async () => {
+    const code = pendingJoinCodeRef.current;
+    if (!code || handlingInviteRef.current) return;
+    if (!user || !userStatus?.hasProfile || !security.isUnlocked || !navigationRef.isReady()) return;
+
+    handlingInviteRef.current = true;
+    pendingJoinCodeRef.current = null;
+    try {
+      const grp = await findGroupByInviteCode(code);
+      if (!grp) {
+        globalDialog.showWarning('Invite Link Expired', `No active group found for code "${code}".`);
+        return;
+      }
+      if ((grp.memberIds || []).includes(user.uid)) {
+        navigationRef.navigate('GroupDetail', { groupId: grp.groupId, groupName: grp.name });
+        return;
+      }
+      globalDialog.showConfirm(
+        `Join "${grp.name}"?`,
+        `Join this group (${(grp.memberIds || []).length} active member${(grp.memberIds || []).length === 1 ? '' : 's'})?`,
+        async () => {
+          try {
+            const res = await joinGroupByInviteCode(code, false);
+            navigationRef.navigate('GroupDetail', { groupId: res.groupId, groupName: res.groupName });
+          } catch (err: any) {
+            globalDialog.showError('Could Not Join', err?.message || 'Failed to join group.');
+          }
+        },
+        { confirmText: 'Join Group' }
+      );
+    } catch {
+      globalDialog.showError('Invite Error', 'Could not look up group invite link.');
+    } finally {
+      handlingInviteRef.current = false;
+    }
+  }, [user, userStatus?.hasProfile, security.isUnlocked]);
+
+  React.useEffect(() => {
+    const handleIncomingUrl = (url: string | null) => {
+      if (!url || !url.toLowerCase().includes('join/')) return;
+      const code = extractInviteCodeFromInput(url);
+      if (code && code.length >= 6) {
+        pendingJoinCodeRef.current = code;
+        void tryProcessPendingInvite();
+      }
+    };
+
+    Linking.getInitialURL().then(handleIncomingUrl).catch(() => {});
+    const sub = Linking.addEventListener('url', ({ url }) => handleIncomingUrl(url));
+    return () => sub.remove();
+  }, [tryProcessPendingInvite]);
+
+  React.useEffect(() => {
+    void tryProcessPendingInvite();
+  }, [tryProcessPendingInvite]);
 
   React.useEffect(() => {
     // Check if user has already seen first-time onboarding
@@ -345,6 +409,7 @@ export default function AppNavigator({ onReady }: { onReady?: () => void }) {
         theme={navTheme}
         onReady={() => {
           routingInstrumentation.registerNavigationContainer(navigationRef);
+          void tryProcessPendingInvite();
         }}
         onStateChange={(state) => {
           try {

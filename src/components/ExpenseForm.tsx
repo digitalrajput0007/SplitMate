@@ -689,19 +689,58 @@ export default function ExpenseForm({
       showsVerticalScrollIndicator={false}
     >
       {/* Amount Input */}
-      <View style={[styles.amountCard, { backgroundColor: colors.primary }]}>
-        <Text style={[styles.amountLabel, { color: '#E0F2FE' }]}>Total Amount</Text>
-        <View style={styles.amountInputRow}>
-          <Text style={[styles.amountCurrency, { color: colors.onPrimary }]}>₹</Text>
-          <TextInput
-            style={[styles.amountInput, { color: colors.onPrimary }]}
-            value={displayAmount}
-            onChangeText={handleAmountChange}
-            placeholder="0"
-            placeholderTextColor="rgba(255,255,255,0.6)"
-            keyboardType="decimal-pad"
-            autoFocus={!initialData?.amount}
-          />
+      <View
+        style={[
+          styles.amountCard,
+          { backgroundColor: colors.primary },
+          onScanReceipt ? styles.amountCardSplit : null,
+        ]}
+      >
+        {onScanReceipt && (
+          <>
+            <TouchableOpacity
+              style={[
+                styles.inlineScanZone,
+                { opacity: isUploading || isScanningReceipt ? 0.85 : 1 },
+              ]}
+              onPress={() => {
+                triggerLightHaptic();
+                onScanReceipt();
+              }}
+              disabled={isUploading || isScanningReceipt}
+              activeOpacity={0.75}
+              accessibilityRole="button"
+              accessibilityLabel="Scan receipt to auto-fill amount and details"
+            >
+              <View style={styles.inlineScanBtn}>
+                {isScanningReceipt || isUploading ? (
+                  <ActivityIndicator size="small" color={colors.onPrimary} />
+                ) : (
+                  <MaterialIcons name="document-scanner" size={26} color={colors.onPrimary} />
+                )}
+              </View>
+              <Text style={[styles.inlineScanText, { color: colors.onPrimary }]}>
+                {isScanningReceipt ? 'Reading...' : isUploading ? `${progress}%` : 'Scan\nReceipt'}
+              </Text>
+            </TouchableOpacity>
+            <View style={styles.amountCardDivider} />
+          </>
+        )}
+
+        <View style={styles.amountMainZone}>
+          <Text style={[styles.amountLabel, { color: '#E0F2FE' }]}>Total Amount</Text>
+          <View style={styles.amountInputRow}>
+            <Text style={[styles.amountCurrency, { color: colors.onPrimary }]}>₹</Text>
+            <TextInput
+              style={[styles.amountInput, { color: colors.onPrimary }]}
+              value={displayAmount}
+              onChangeText={handleAmountChange}
+              placeholder="0"
+              placeholderTextColor="rgba(255,255,255,0.6)"
+              keyboardType="decimal-pad"
+              autoFocus={!initialData?.amount}
+            />
+          </View>
         </View>
       </View>
 
@@ -1334,8 +1373,52 @@ const styles = StyleSheet.create({
     borderRadius: BorderRadius.xl,
     padding: Spacing.lg,
     alignItems: 'center',
+    justifyContent: 'center',
     gap: Spacing.sm,
     marginBottom: Spacing.lg,
+  },
+  amountCardSplit: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: Spacing.md,
+    paddingVertical: Spacing.md + 4,
+    gap: Spacing.md,
+  },
+  inlineScanZone: {
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: Spacing.xs,
+    gap: 6,
+    minWidth: 68,
+  },
+  inlineScanBtn: {
+    width: 46,
+    height: 46,
+    borderRadius: 14,
+    backgroundColor: 'rgba(255,255,255,0.18)',
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.3)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  inlineScanText: {
+    fontSize: 11,
+    fontWeight: '700',
+    lineHeight: 14,
+    textAlign: 'center',
+    letterSpacing: 0.2,
+  },
+  amountCardDivider: {
+    width: 1,
+    alignSelf: 'stretch',
+    backgroundColor: 'rgba(255,255,255,0.28)',
+    marginVertical: 4,
+  },
+  amountMainZone: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: Spacing.xs,
   },
   amountLabel: { ...Typography.labelMd },
   amountInputRow: {

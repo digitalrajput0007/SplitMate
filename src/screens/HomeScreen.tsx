@@ -10,7 +10,11 @@ import {
   ActivityIndicator,
   InteractionManager,
   Animated,
+  TextInput,
+  Switch,
+  RefreshControl,
 } from 'react-native';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useNavigation } from '@react-navigation/native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { MaterialIcons, Ionicons } from '@expo/vector-icons';
@@ -45,6 +49,8 @@ import {
   confirmSettlementInFirestore,
   rejectSettlementInFirestore,
   processDueRecurringExpenses,
+  joinGroupByInviteCode,
+  extractInviteCodeFromInput,
 } from '../services/firestoreService';
 import { useUserGroups } from '../hooks/useUserGroups';
 import { useHomeActions } from '../hooks/useHomeActions';
@@ -58,7 +64,7 @@ export default function HomeScreen() {
   const dialog = useDialog();
 
   const currentUser = auth.currentUser;
-  const { groups, groupBalances, loading: groupsLoading, balancesLoading: groupBalancesLoading } = useUserGroups();
+  const { groups, groupBalances, loading: groupsLoading, balancesLoading: groupBalancesLoading, refreshGroups } = useUserGroups();
   const { actionState, invites, reminders, pendingConfirmations, balance, loading: balanceLoading } = useHomeActions(groups.length);
 
   const [firstName, setFirstName] = useState('');
@@ -77,7 +83,30 @@ export default function HomeScreen() {
   });
   const [insightsLoading, setInsightsLoading] = useState(true);
   const [showSelectGroupSheet, setShowSelectGroupSheet] = useState(false);
+  const [selectGroupMode, setSelectGroupMode] = useState<'add' | 'scan'>('add');
+  const [showJoinSheet, setShowJoinSheet] = useState(false);
+  const [joinCodeInput, setJoinCodeInput] = useState('');
+  const [includePastExpenses, setIncludePastExpenses] = useState(false);
+  const [joiningByCode, setJoiningByCode] = useState(false);
+  const [hideBalances, setHideBalances] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
   const [processingSettlementId, setProcessingSettlementId] = useState<string | null>(null);
+
+  useEffect(() => {
+    AsyncStorage.getItem('@splitmate_hide_balance')
+      .then((val) => {
+        if (val === 'true') setHideBalances(true);
+      })
+      .catch(() => {});
+  }, []);
+
+  const handleToggleHideBalances = () => {
+    setHideBalances((prev) => {
+      const next = !prev;
+      AsyncStorage.setItem('@splitmate_hide_balance', next ? 'true' : 'false').catch(() => {});
+      return next;
+    });
+  };
 
   // Trigger background process for due recurring expenses idempotently
   useEffect(() => {
@@ -193,26 +222,62 @@ export default function HomeScreen() {
     };
   }, [currentUser?.uid, groupIdsKey]);
 
-  const handleActionCTA = () => {
-    switch (actionState.priority) {
-      case 'INVITATION':
-        break;
-      case 'REMINDER':
-      case 'OWE':
-      case 'CONFIRMATION':
-      case 'OWED':
-        navigation.navigate('SettlementCenter');
-        break;
-      case 'NO_GROUPS':
-        navigation.navigate('CreateGroup');
-        break;
-      case 'SETTLED':
-        handleAddExpensePress();
-        break;
+  const sortedPreviewGroups = useMemo(() => {
+    const getUpdatedMs = (g: any) => {
+      const ts = g.updatedAt || g.createdAt;
+      if (!ts) return 0;
+      if (typeof ts?.toMillis === 'function') return ts.toMillis();
+      if (typeof ts?.seconds === 'number') return ts.seconds * 1000;
+      const parsed = new Date(ts).getTime();
+      return isNaN(parsed) ? 0 : parsed;
+    };
+
+    return [...groups].sort((a, b) => {
+      const balA = Math.abs(groupBalances[a.groupId] || 0) > 0.05 ? 1 : 0;
+      const balB = Math.abs(groupBalances[b.groupId] || 0) > 0.05 ? 1 : 0;
+      if (balA !== balB) return balB - balA;
+      return getUpdatedMs(b) - getUpdatedMs(a);
+    });
+  }, [groups, groupBalances]);
+
+  const handleRefresh = useCallback(() => {
+    setRefreshing(true);
+    refreshGroups();
+    setTimeout(() => setRefreshing(false), 650);
+  }, [refreshGroups]);
+
+  const handleJoinByCode = async () => {
+    const extracted = extractInviteCodeFromInput(joinCodeInput);
+    if (!extracted || extracted.length < 6) {
+      dialog.showWarning('Invalid Code', 'Please enter a valid 6-character invite code or paste the invite link.');
+      return;
+    }
+
+    setJoiningByCode(true);
+    try {
+      const result = await joinGroupByInviteCode(extracted, includePastExpenses);
+      setShowJoinSheet(false);
+      setJoinCodeInput('');
+      setIncludePastExpenses(false);
+      triggerSuccessHaptic();
+      refreshGroups();
+      if (result.alreadyMember) {
+        dialog.showAlert('Already a Member', `You are already part of "${result.groupName}".`);
+      } else {
+        dialog.showSuccess('Joined Group!', `You joined "${result.groupName}".`);
+      }
+      navigation.navigate('GroupDetail', {
+        groupId: result.groupId,
+        groupName: result.groupName,
+      });
+    } catch (err: any) {
+      dialog.showError('Could Not Join', err?.message || 'Failed to join group with that code.');
+    } finally {
+      setJoiningByCode(false);
     }
   };
 
-  const handleAddExpensePress = () => {
+  const openExpenseGroupFlow = (mode: 'add' | 'scan') => {
     if (groups.length === 0) {
       dialog.showDialog({
         title: 'Start Splitting',
@@ -232,11 +297,19 @@ export default function HomeScreen() {
         ],
       });
     } else if (groups.length === 1) {
-      navigation.navigate('AddExpense', { groupId: groups[0].groupId, groupName: groups[0].name });
+      navigation.navigate('AddExpense', {
+        groupId: groups[0].groupId,
+        groupName: groups[0].name,
+        ...(mode === 'scan' ? { autoScanReceipt: true } : {}),
+      });
     } else {
+      setSelectGroupMode(mode);
       setShowSelectGroupSheet(true);
     }
   };
+
+  const handleAddExpensePress = () => openExpenseGroupFlow('add');
+  const handleScanReceiptPress = () => openExpenseGroupFlow('scan');
 
   const handleConfirmPayment = async (s: SettlementData) => {
     if (!s.settlementId || processingSettlementId === s.settlementId) return;
@@ -303,8 +376,16 @@ export default function HomeScreen() {
       <ScrollView
         contentContainerStyle={[styles.scroll, { paddingTop: topPadding }]}
         showsVerticalScrollIndicator={false}
+        refreshControl={
+          <RefreshControl
+            refreshing={refreshing}
+            onRefresh={handleRefresh}
+            tintColor={colors.primary}
+            colors={[colors.primary]}
+          />
+        }
       >
-        {/* Sky-Blue Header */}
+        {/* Clean 2-Line Header */}
         <View style={styles.header}>
           <View style={styles.userInfo}>
             <TouchableOpacity
@@ -315,40 +396,21 @@ export default function HomeScreen() {
                 uri={userPhoto || undefined}
                 thumbnailUri={userPhotoThumb || undefined}
                 name={firstName || 'User'}
-                size={46}
+                size={44}
                 mode="thumbnail"
                 fallbackIcon="person"
                 style={styles.profilePic}
               />
             </TouchableOpacity>
 
-            <View>
+            <View style={{ flex: 1 }}>
               <View style={styles.brandRow}>
-                <AppLogo size={16} />
+                <AppLogo size={15} />
                 <Text style={[styles.brandTagline, { color: colors.primary }]}>SplitMate</Text>
               </View>
-              <Text style={[styles.greetingTitle, { color: colors.onSurface }]}>
+              <Text style={[styles.greetingTitle, { color: colors.onSurface }]} numberOfLines={1}>
                 {getGreeting()} {firstName || 'Friend'}
               </Text>
-              {actionState.message ? (
-                <TouchableOpacity onPress={handleActionCTA} style={styles.statusPill}>
-                  <View
-                    style={[
-                      styles.statusDot,
-                      {
-                        backgroundColor:
-                          actionState.priority === 'OWE' || actionState.priority === 'REMINDER'
-                            ? colors.error
-                            : colors.positive,
-                      },
-                    ]}
-                  />
-                  <Text style={[styles.statusText, { color: colors.onSurfaceVariant }]} numberOfLines={1}>
-                    {actionState.message}
-                  </Text>
-                  <MaterialIcons name="chevron-right" size={14} color={colors.primary} />
-                </TouchableOpacity>
-              ) : null}
             </View>
           </View>
 
@@ -356,6 +418,7 @@ export default function HomeScreen() {
             style={[styles.notifBtn, { backgroundColor: colors.surfaceContainerLowest, borderColor: colors.divider }]}
             onPress={() => navigation.navigate('Notifications')}
             activeOpacity={0.7}
+            accessibilityLabel="Notifications"
           >
             <Ionicons name="notifications-outline" size={22} color={colors.onSurface} />
             {hasUnreadNotifications && (
@@ -368,24 +431,29 @@ export default function HomeScreen() {
           </TouchableOpacity>
         </View>
 
-        {/* Sky-Blue Financial Overview Card */}
+        {/* Financial Overview Card */}
         <BalanceCard
           totalBalance={balance.totalBalance}
           youAreOwed={balance.youAreOwed}
           youOwe={balance.youOwe}
           loading={balanceLoading}
+          hideBalance={hideBalances}
+          onToggleHideBalance={handleToggleHideBalances}
           onSettlePress={() => navigation.navigate('SettlementCenter')}
+          onAddExpensePress={handleAddExpensePress}
           onWalletPress={() => navigation.navigate('PaymentMethods')}
+          onOwedPress={() => navigation.navigate('SettlementCenter')}
+          onOwePress={() => navigation.navigate('SettlementCenter')}
         />
 
-        {/* Quick Actions Row */}
+        {/* Focused Quick Actions Row */}
         <View style={styles.quickActionsRow}>
           <TouchableOpacity
             style={[
               styles.quickActionCard,
               {
                 backgroundColor: colors.surfaceContainerLowest,
-                borderColor: colors.divider,
+                borderColor: colors.primary + '35',
               },
             ]}
             onPress={handleAddExpensePress}
@@ -414,20 +482,20 @@ export default function HomeScreen() {
                 borderColor: colors.divider,
               },
             ]}
-            onPress={() => navigation.navigate('CreateGroup')}
+            onPress={handleScanReceiptPress}
             activeOpacity={0.7}
             accessibilityRole="button"
-            accessibilityLabel="Create Group, Start new pool"
+            accessibilityLabel="Scan Receipt, Auto-fill total"
           >
             <View style={[styles.quickActionIconCircle, { backgroundColor: colors.secondary + '18' }]}>
-              <MaterialIcons name="group-add" size={24} color={colors.secondary} />
+              <MaterialIcons name="document-scanner" size={23} color={colors.secondary} />
             </View>
             <View style={styles.quickActionTextContainer}>
               <Text style={[styles.quickActionTitle, { color: colors.onSurface }]} numberOfLines={1} adjustsFontSizeToFit>
-                Create Group
+                Scan Receipt
               </Text>
               <Text style={[styles.quickActionSubtitle, { color: colors.onSurfaceVariant }]} numberOfLines={1}>
-                Start new pool
+                Quick OCR fill
               </Text>
             </View>
           </TouchableOpacity>
@@ -440,20 +508,20 @@ export default function HomeScreen() {
                 borderColor: colors.divider,
               },
             ]}
-            onPress={() => navigation.navigate('Contacts')}
+            onPress={() => setShowJoinSheet(true)}
             activeOpacity={0.7}
             accessibilityRole="button"
-            accessibilityLabel="Contacts & Friends, Split with friends"
+            accessibilityLabel="Join Code, Join via WhatsApp link"
           >
             <View style={[styles.quickActionIconCircle, { backgroundColor: (colors.accentTeal || colors.primary) + '18' }]}>
-              <MaterialIcons name="contacts" size={24} color={colors.accentTeal || colors.primary} />
+              <MaterialIcons name="link" size={23} color={colors.accentTeal || colors.primary} />
             </View>
             <View style={styles.quickActionTextContainer}>
               <Text style={[styles.quickActionTitle, { color: colors.onSurface }]} numberOfLines={1} adjustsFontSizeToFit>
-                Contacts & Friends
+                Join Code
               </Text>
               <Text style={[styles.quickActionSubtitle, { color: colors.onSurfaceVariant }]} numberOfLines={1}>
-                Split with friends
+                Trip invite link
               </Text>
             </View>
           </TouchableOpacity>
@@ -496,16 +564,16 @@ export default function HomeScreen() {
                   </View>
                   <View style={styles.alertActions}>
                     <TouchableOpacity
-                      style={[styles.alertActionBtn, { backgroundColor: colors.surfaceContainerLow }]}
+                      style={[styles.alertPillBtnOutline, { borderColor: colors.outlineVariant }]}
                       onPress={() => declineGroupInvitation(inv.invitationId!, inv.groupId)}
                     >
-                      <Ionicons name="close" size={18} color={colors.onSurface} />
+                      <Text style={[styles.alertPillText, { color: colors.onSurfaceVariant }]}>Decline</Text>
                     </TouchableOpacity>
                     <TouchableOpacity
-                      style={[styles.alertActionBtn, { backgroundColor: colors.primary }]}
+                      style={[styles.alertPillBtn, { backgroundColor: colors.primary }]}
                       onPress={() => acceptGroupInvitation(inv.invitationId!, inv.groupId)}
                     >
-                      <Ionicons name="checkmark" size={18} color="#FFFFFF" />
+                      <Text style={[styles.alertPillText, { color: '#FFFFFF' }]}>Join</Text>
                     </TouchableOpacity>
                   </View>
                 </View>
@@ -551,19 +619,19 @@ export default function HomeScreen() {
                     </View>
                     <View style={styles.alertActions}>
                       <TouchableOpacity
-                        style={[styles.alertActionBtn, { backgroundColor: colors.surfaceContainerLow }]}
+                        style={[styles.alertPillBtnOutline, { borderColor: colors.outlineVariant }]}
                         onPress={() => handleDismissReminder(rem)}
                       >
-                        <Ionicons name="close" size={18} color={colors.onSurface} />
+                        <Text style={[styles.alertPillText, { color: colors.onSurfaceVariant }]}>Dismiss</Text>
                       </TouchableOpacity>
                       <TouchableOpacity
-                        style={[styles.alertActionBtn, { backgroundColor: colors.primary }]}
+                        style={[styles.alertPillBtn, { backgroundColor: colors.primary }]}
                         onPress={() => {
                           handleDismissReminder(rem);
                           navigation.navigate('SettleUp', { groupId: rem.groupId || rem.data?.groupId });
                         }}
                       >
-                        <MaterialIcons name="payments" size={18} color="#FFFFFF" />
+                        <Text style={[styles.alertPillText, { color: '#FFFFFF' }]}>Pay</Text>
                       </TouchableOpacity>
                     </View>
                   </View>
@@ -589,7 +657,7 @@ export default function HomeScreen() {
                     key={s.settlementId}
                     style={[
                       styles.alertCard,
-                      { backgroundColor: colors.surfaceContainerLowest, borderColor: colors.divider },
+                      { backgroundColor: colors.surfaceContainerLowest, borderColor: colors.primary + '55' },
                     ]}
                   >
                     <SmartImage
@@ -610,21 +678,21 @@ export default function HomeScreen() {
                     </View>
                     <View style={styles.alertActions}>
                       <TouchableOpacity
-                        style={[styles.alertActionBtn, { backgroundColor: colors.error, opacity: isProcessing ? 0.6 : 1 }]}
+                        style={[styles.alertPillBtnOutline, { borderColor: colors.error + '66', opacity: isProcessing ? 0.6 : 1 }]}
                         disabled={isProcessing}
                         onPress={() => handleRejectPayment(s)}
                       >
-                        <Ionicons name="close" size={18} color="#FFFFFF" />
+                        <Text style={[styles.alertPillText, { color: colors.error }]}>Decline</Text>
                       </TouchableOpacity>
                       <TouchableOpacity
-                        style={[styles.alertActionBtn, { backgroundColor: colors.positive, opacity: isProcessing ? 0.6 : 1 }]}
+                        style={[styles.alertPillBtn, { backgroundColor: colors.positive, opacity: isProcessing ? 0.6 : 1 }]}
                         disabled={isProcessing}
                         onPress={() => handleConfirmPayment(s)}
                       >
                         {isProcessing ? (
                           <ActivityIndicator size="small" color="#FFFFFF" />
                         ) : (
-                          <Ionicons name="checkmark" size={18} color="#FFFFFF" />
+                          <Text style={[styles.alertPillText, { color: '#FFFFFF' }]}>Confirm</Text>
                         )}
                       </TouchableOpacity>
                     </View>
@@ -635,16 +703,7 @@ export default function HomeScreen() {
           </View>
         )}
 
-        {/* Useful Monthly Financial Insight */}
-        <View style={styles.sectionContainer}>
-          <SmartInsight
-            insights={monthlyInsights}
-            loading={insightsLoading}
-            onPress={() => navigation.navigate('MainTabs', { screen: 'AnalyticsTab' })}
-          />
-        </View>
-
-        {/* Groups Preview Section */}
+        {/* Groups Preview Section (Moved Above Monthly Pulse for Immediate Access) */}
         <View style={styles.sectionContainer}>
           <SectionHeader
             title="My Groups"
@@ -664,10 +723,10 @@ export default function HomeScreen() {
             />
           ) : (
             <View style={{ gap: Spacing.xs }}>
-              {groups.slice(0, 3).map((group) => {
+              {sortedPreviewGroups.slice(0, 3).map((group) => {
                 const bal = groupBalances[group.groupId] || 0;
                 const balLabel = bal > 0 ? 'owed' : bal < 0 ? 'owe' : 'settled';
-                const balFormatted = formatCurrency(Math.abs(bal));
+                const balFormatted = hideBalances ? '₹ •••••' : formatCurrency(Math.abs(bal));
 
                 return (
                   <GroupCard
@@ -704,6 +763,16 @@ export default function HomeScreen() {
         {/* Banner Ad blended under My Groups */}
         <BannerAdSlot style={{ marginVertical: 2 }} />
 
+        {/* Monthly Spending Pulse */}
+        <View style={styles.sectionContainer}>
+          <SmartInsight
+            insights={monthlyInsights}
+            loading={insightsLoading}
+            hideAmounts={hideBalances}
+            onPress={() => navigation.navigate('MainTabs', { screen: 'AnalyticsTab' })}
+          />
+        </View>
+
         {/* Recent Activity Section */}
         <View style={styles.sectionContainer}>
           <SectionHeader
@@ -727,11 +796,10 @@ export default function HomeScreen() {
                 const target = item.targetUid ? allUsersMap.get(item.targetUid) : null;
                 const actorName = item.actorUid === currentUser?.uid ? 'You' : actor?.name || 'Member';
                 const targetName = item.targetUid === currentUser?.uid ? 'you' : target?.name || 'Member';
-                const isNegative = item.type === 'expense' && item.actorUid !== currentUser?.uid;
 
                 let actionText = '';
                 if (item.type === 'expense') actionText = 'added';
-                else if (item.type === 'settlement') actionText = 'recorded';
+                else if (item.type === 'settlement') actionText = 'recorded settlement for';
                 else if (item.type === 'group') actionText = 'created';
                 else if (item.type === 'reminder') actionText = `sent a reminder to ${targetName} for`;
 
@@ -742,6 +810,10 @@ export default function HomeScreen() {
                     navigation.navigate('ExpenseDetail', { expenseId: item.id });
                   } else if (item.type === 'group' && item.id) {
                     navigation.navigate('GroupDetail', { groupId: item.id, groupName: displayTitle });
+                  } else if ((item.type === 'settlement' || item.type === 'reminder') && item.groupId) {
+                    navigation.navigate('SettleUp', { groupId: item.groupId });
+                  } else if (item.groupId) {
+                    navigation.navigate('GroupDetail', { groupId: item.groupId, groupName: item.groupName || 'Group' });
                   }
                 };
 
@@ -781,11 +853,15 @@ export default function HomeScreen() {
                       <Text
                         style={[
                           styles.activityAmount,
-                          { color: isNegative ? colors.error : colors.positive },
+                          {
+                            color:
+                              item.type === 'settlement'
+                                ? colors.positive
+                                : colors.onSurface,
+                          },
                         ]}
                       >
-                        {isNegative ? '-' : '+'}
-                        {formatCurrency(item.amount)}
+                        {hideBalances ? '₹ ••••' : formatCurrency(item.amount)}
                       </Text>
                     )}
                   </TouchableOpacity>
@@ -800,7 +876,7 @@ export default function HomeScreen() {
       <M3BottomSheet
         visible={showSelectGroupSheet}
         onDismiss={() => setShowSelectGroupSheet(false)}
-        title="Select a Group"
+        title={selectGroupMode === 'scan' ? 'Scan Receipt for Group' : 'Select a Group'}
       >
         <View style={styles.sheetContent}>
           {groups.map((group) => (
@@ -812,6 +888,7 @@ export default function HomeScreen() {
                 navigation.navigate('AddExpense', {
                   groupId: group.groupId,
                   groupName: group.name,
+                  ...(selectGroupMode === 'scan' ? { autoScanReceipt: true } : {}),
                 });
               }}
             >
@@ -860,6 +937,65 @@ export default function HomeScreen() {
           >
             <MaterialIcons name="add" size={20} color={colors.primary} />
             <Text style={[styles.sheetAddText, { color: colors.primary }]}>Create New Group</Text>
+          </TouchableOpacity>
+        </View>
+      </M3BottomSheet>
+
+      {/* Join Group via Code / Link Sheet */}
+      <M3BottomSheet
+        visible={showJoinSheet}
+        onDismiss={() => setShowJoinSheet(false)}
+        title="Join Group by Code or Link"
+      >
+        <View style={styles.joinSheetContent}>
+          <Text style={[styles.joinSheetHint, { color: colors.onSurfaceVariant }]}>
+            Paste a 6-character code (e.g. M9K4PQ) or a WhatsApp invite link.
+          </Text>
+          <TextInput
+            style={[
+              styles.joinCodeInput,
+              {
+                color: colors.onSurface,
+                borderColor: colors.outlineVariant,
+                backgroundColor: colors.surfaceContainerLow,
+              },
+            ]}
+            value={joinCodeInput}
+            onChangeText={setJoinCodeInput}
+            placeholder="Enter code or paste link"
+            placeholderTextColor={colors.outline}
+            autoCapitalize="characters"
+            autoCorrect={false}
+          />
+          <View style={styles.joinPrefRow}>
+            <View style={{ flex: 1, paddingRight: 10 }}>
+              <Text style={[styles.joinPrefTitle, { color: colors.onSurface }]}>Include past expenses?</Text>
+              <Text style={[styles.joinPrefSub, { color: colors.onSurfaceVariant }]}>
+                Turn on only if you should share bills added before joining
+              </Text>
+            </View>
+            <Switch
+              value={includePastExpenses}
+              onValueChange={setIncludePastExpenses}
+              trackColor={{ false: colors.outlineVariant, true: colors.primary }}
+              thumbColor="#FFFFFF"
+            />
+          </View>
+          <TouchableOpacity
+            style={[
+              styles.joinSubmitBtn,
+              { backgroundColor: colors.primary },
+              (joiningByCode || !joinCodeInput.trim()) && { opacity: 0.6 },
+            ]}
+            onPress={handleJoinByCode}
+            disabled={joiningByCode || !joinCodeInput.trim()}
+            activeOpacity={0.85}
+          >
+            {joiningByCode ? (
+              <ActivityIndicator size="small" color={colors.onPrimary} />
+            ) : (
+              <Text style={[styles.joinSubmitText, { color: colors.onPrimary }]}>Join Group</Text>
+            )}
           </TouchableOpacity>
         </View>
       </M3BottomSheet>
@@ -1030,6 +1166,26 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
+  alertPillBtn: {
+    paddingHorizontal: 12,
+    height: 36,
+    borderRadius: BorderRadius.full,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  alertPillBtnOutline: {
+    paddingHorizontal: 10,
+    height: 36,
+    borderRadius: BorderRadius.full,
+    borderWidth: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  alertPillText: {
+    ...Typography.labelMd,
+    fontSize: 12,
+    fontWeight: '700',
+  },
   activityRowCard: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -1093,5 +1249,46 @@ const styles = StyleSheet.create({
   sheetAddText: {
     ...Typography.labelLg,
     fontWeight: '600',
+  },
+  joinSheetContent: {
+    gap: 14,
+    paddingBottom: 20,
+  },
+  joinSheetHint: {
+    ...Typography.bodySm,
+  },
+  joinCodeInput: {
+    borderWidth: 1,
+    borderRadius: BorderRadius.md,
+    paddingHorizontal: Spacing.md,
+    paddingVertical: 12,
+    ...Typography.bodyLg,
+    fontWeight: '600',
+  },
+  joinPrefRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingVertical: 6,
+  },
+  joinPrefTitle: {
+    ...Typography.titleSm,
+    fontWeight: '600',
+  },
+  joinPrefSub: {
+    ...Typography.bodySm,
+    fontSize: 12,
+    marginTop: 2,
+  },
+  joinSubmitBtn: {
+    height: 48,
+    borderRadius: BorderRadius.lg,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginTop: 4,
+  },
+  joinSubmitText: {
+    ...Typography.titleSm,
+    fontWeight: '700',
   },
 });

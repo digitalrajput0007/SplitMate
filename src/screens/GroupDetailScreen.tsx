@@ -8,6 +8,7 @@ import {
   ActivityIndicator,
   StatusBar as RNStatusBar,
   Modal,
+  Share,
 } from 'react-native';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { NativeStackScreenProps } from '@react-navigation/native-stack';
@@ -15,6 +16,7 @@ import { MaterialIcons, Ionicons } from '@expo/vector-icons';
 import { RootStackParamList } from '../navigation/types';
 import { Spacing, BorderRadius, Typography, Shadows } from '../theme';
 import DownloadReportModal from '../components/DownloadReportModal';
+import { M3SearchBar } from '../components/M3SearchBar';
 import { useTheme } from '../context/ThemeContext';
 import { useDialog } from '../context/DialogContext';
 import { SmartImage } from '../components/SmartImage';
@@ -32,6 +34,8 @@ import {
   subscribeToGroupSettlements,
   subscribeToGroupDetail,
   subscribeToAcceptedMembers,
+  ensureGroupInviteCode,
+  buildGroupInviteMessage,
   ExpenseData,
   SettlementData,
   GroupData,
@@ -64,8 +68,27 @@ export default function GroupDetailScreen({ navigation, route }: Props) {
   const handleGoToGroupAnalytics = () => {
     navigation.navigate('Analytics', { groupId });
   };
+
+  const handleQuickShareInvite = async () => {
+    if (!groupId || sharingInvite) return;
+    setSharingInvite(true);
+    try {
+      const code = group?.inviteCode || (await ensureGroupInviteCode(groupId));
+      await Share.share({
+        message: buildGroupInviteMessage(group?.name || groupName || 'Group', code),
+      });
+    } catch (e: any) {
+      dialog.showError('Error', e?.message || 'Could not generate invite link.');
+    } finally {
+      setSharingInvite(false);
+    }
+  };
   const [selectedMemberId, setSelectedMemberId] = useState<string>('all');
   const [memberModalVisible, setMemberModalVisible] = useState(false);
+  const [showExpenseFilter, setShowExpenseFilter] = useState(false);
+  const [expenseSearchQuery, setExpenseSearchQuery] = useState('');
+  const [selectedCategoryFilter, setSelectedCategoryFilter] = useState<string>('All');
+  const [sharingInvite, setSharingInvite] = useState(false);
 
   const groupOwnerRef = useRef<string | null>(null);
   const hasDefaultedMonthRef = useRef(false);
@@ -266,13 +289,37 @@ export default function GroupDetailScreen({ navigation, route }: Props) {
     return map;
   }, [filteredExpenses]);
 
-  // Filtered expenses according to selected member filter
+  // Available categories inside current period's expenses
+  const availableCategories = useMemo(() => {
+    const cats = new Set<string>();
+    filteredExpenses.forEach((e) => {
+      if (e.category) cats.add(e.category);
+    });
+    return ['All', ...Array.from(cats)];
+  }, [filteredExpenses]);
+
+  // Filtered expenses according to selected member, search text, and category filter
   const displayedExpenses = useMemo(() => {
-    if (!selectedMemberId || selectedMemberId === 'all') {
-      return filteredExpenses;
-    }
-    return filteredExpenses.filter((e) => (getEffectivePayers(e)[selectedMemberId] || 0) > 0);
-  }, [filteredExpenses, selectedMemberId]);
+    const q = expenseSearchQuery.trim().toLowerCase();
+    return filteredExpenses.filter((e) => {
+      const payers = getEffectivePayers(e);
+      if (selectedMemberId && selectedMemberId !== 'all') {
+        if ((payers[selectedMemberId] || 0) <= 0) return false;
+      }
+      if (selectedCategoryFilter !== 'All' && e.category !== selectedCategoryFilter) {
+        return false;
+      }
+      if (q) {
+        const payerNames = Object.keys(payers)
+          .map((uid) => (uid === currentUid ? 'you' : memberProfilesMap.get(uid)?.name || ''))
+          .join(' ')
+          .toLowerCase();
+        const hay = `${e.title || ''} ${e.notes || ''} ${e.category || ''} ${payerNames}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [filteredExpenses, selectedMemberId, selectedCategoryFilter, expenseSearchQuery, currentUid, memberProfilesMap]);
 
   // Total spent shown on card (group total or individual member's total)
   const displayedTotalSpent = useMemo(() => {
@@ -502,6 +549,22 @@ export default function GroupDetailScreen({ navigation, route }: Props) {
                   </View>
                 )}
               </View>
+            </TouchableOpacity>
+          )}
+
+          {!group?.isDirectSplit && (
+            <TouchableOpacity
+              style={styles.iconBtn}
+              onPress={handleQuickShareInvite}
+              disabled={sharingInvite}
+              activeOpacity={0.7}
+              accessibilityLabel="Share Group Invite Link"
+            >
+              {sharingInvite ? (
+                <ActivityIndicator size="small" color={colors.primary} />
+              ) : (
+                <MaterialIcons name="person-add-alt-1" size={21} color={colors.primary} />
+              )}
             </TouchableOpacity>
           )}
 
@@ -819,10 +882,86 @@ export default function GroupDetailScreen({ navigation, route }: Props) {
             <Text style={[styles.sectionTitle, { color: colors.onBackground }]}>
               {sectionTitle}
             </Text>
-            <Text style={[styles.sectionCount, { color: colors.onSurfaceVariant }]}>
-              {displayedExpenses.length} item{displayedExpenses.length !== 1 ? 's' : ''}
-            </Text>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+              <Text style={[styles.sectionCount, { color: colors.onSurfaceVariant }]}>
+                {displayedExpenses.length} item{displayedExpenses.length !== 1 ? 's' : ''}
+              </Text>
+              {filteredExpenses.length > 0 && (
+                <TouchableOpacity
+                  style={[
+                    styles.expenseSearchToggleBtn,
+                    {
+                      backgroundColor:
+                        showExpenseFilter || expenseSearchQuery || selectedCategoryFilter !== 'All'
+                          ? colors.primaryContainer
+                          : colors.surfaceContainerLow,
+                    },
+                  ]}
+                  onPress={() => setShowExpenseFilter((v) => !v)}
+                  activeOpacity={0.75}
+                  accessibilityLabel="Search or filter expenses"
+                >
+                  <MaterialIcons
+                    name="search"
+                    size={18}
+                    color={
+                      showExpenseFilter || expenseSearchQuery || selectedCategoryFilter !== 'All'
+                        ? colors.primary
+                        : colors.onSurfaceVariant
+                    }
+                  />
+                </TouchableOpacity>
+              )}
+            </View>
           </View>
+
+          {(showExpenseFilter || expenseSearchQuery.length > 0 || selectedCategoryFilter !== 'All') &&
+            filteredExpenses.length > 0 && (
+              <View style={styles.expenseFilterPanel}>
+                <M3SearchBar
+                  value={expenseSearchQuery}
+                  onChangeText={setExpenseSearchQuery}
+                  placeholder="Search expenses, notes, or payer..."
+                  onClear={() => setExpenseSearchQuery('')}
+                />
+                {availableCategories.length > 2 && (
+                  <ScrollView
+                    horizontal
+                    showsHorizontalScrollIndicator={false}
+                    contentContainerStyle={styles.categoryFilterRow}
+                  >
+                    {availableCategories.map((cat) => {
+                      const active = selectedCategoryFilter === cat;
+                      return (
+                        <TouchableOpacity
+                          key={`cat-${cat}`}
+                          style={[
+                            styles.categoryFilterChip,
+                            {
+                              backgroundColor: active
+                                ? colors.primary
+                                : colors.surfaceContainerLow,
+                              borderColor: active ? colors.primary : colors.outlineVariant,
+                            },
+                          ]}
+                          onPress={() => setSelectedCategoryFilter(cat)}
+                          activeOpacity={0.8}
+                        >
+                          <Text
+                            style={[
+                              styles.categoryFilterText,
+                              { color: active ? colors.onPrimary : colors.onSurfaceVariant },
+                            ]}
+                          >
+                            {cat}
+                          </Text>
+                        </TouchableOpacity>
+                      );
+                    })}
+                  </ScrollView>
+                )}
+              </View>
+            )}
 
           {loading ? (
             <View style={styles.loadingBox}>
@@ -835,7 +974,9 @@ export default function GroupDetailScreen({ navigation, route }: Props) {
             <EmptyStateIllustration
               type="transactions"
               title={
-                selectedMemberId && selectedMemberId !== 'all'
+                expenseSearchQuery.trim() || selectedCategoryFilter !== 'All'
+                  ? 'No Matching Expenses'
+                  : selectedMemberId && selectedMemberId !== 'all'
                   ? `No Expenses by ${
                       selectedMemberId === currentUid
                         ? 'You'
@@ -846,7 +987,9 @@ export default function GroupDetailScreen({ navigation, route }: Props) {
                   : `No Expenses for ${formatBillingMonthLabel(selectedMonth)}`
               }
               description={
-                selectedMemberId && selectedMemberId !== 'all'
+                expenseSearchQuery.trim() || selectedCategoryFilter !== 'All'
+                  ? 'Try clearing your search or choosing a different category.'
+                  : selectedMemberId && selectedMemberId !== 'all'
                   ? `No recorded expenses paid by ${
                       selectedMemberId === currentUid
                         ? 'you'
@@ -861,12 +1004,17 @@ export default function GroupDetailScreen({ navigation, route }: Props) {
                   : `No expenses have been recorded for ${formatBillingMonthLabel(selectedMonth)}.`
               }
               actionLabel={
-                selectedMemberId && selectedMemberId !== 'all'
+                expenseSearchQuery.trim() || selectedCategoryFilter !== 'All'
+                  ? 'Clear Filters'
+                  : selectedMemberId && selectedMemberId !== 'all'
                   ? 'View All Members'
                   : 'Add Expense'
               }
               onActionPress={() => {
-                if (selectedMemberId && selectedMemberId !== 'all') {
+                if (expenseSearchQuery.trim() || selectedCategoryFilter !== 'All') {
+                  setExpenseSearchQuery('');
+                  setSelectedCategoryFilter('All');
+                } else if (selectedMemberId && selectedMemberId !== 'all') {
                   setSelectedMemberId('all');
                 } else {
                   navigation.navigate('AddExpense', {
@@ -925,12 +1073,24 @@ export default function GroupDetailScreen({ navigation, route }: Props) {
                         />
                       </View>
                       <View style={styles.expenseDetails}>
-                        <Text
-                          style={[styles.expenseTitle, { color: colors.onBackground }]}
-                          numberOfLines={1}
-                        >
-                          {item.title}
-                        </Text>
+                        <View style={styles.expenseTitleRow}>
+                          <Text
+                            style={[styles.expenseTitle, { color: colors.onBackground, flexShrink: 1 }]}
+                            numberOfLines={1}
+                          >
+                            {item.title}
+                          </Text>
+                          {!!item.receiptUrl && (
+                            <View
+                              style={[
+                                styles.receiptBadgePill,
+                                { backgroundColor: colors.primaryContainer },
+                              ]}
+                            >
+                              <MaterialIcons name="receipt" size={12} color={colors.primary} />
+                            </View>
+                          )}
+                        </View>
                         <Text
                           style={[styles.expenseSub, { color: colors.onSurfaceVariant }]}
                           numberOfLines={1}
@@ -1711,6 +1871,43 @@ const styles = StyleSheet.create({
     height: 48,
     borderRadius: 14,
     borderWidth: 1.5,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  expenseSearchToggleBtn: {
+    width: 32,
+    height: 32,
+    borderRadius: 16,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  expenseFilterPanel: {
+    gap: Spacing.sm,
+  },
+  categoryFilterRow: {
+    gap: 8,
+    paddingVertical: 2,
+  },
+  categoryFilterChip: {
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: BorderRadius.full,
+    borderWidth: 1,
+  },
+  categoryFilterText: {
+    ...Typography.labelMd,
+    fontSize: 12,
+    fontWeight: '600',
+  },
+  expenseTitleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  receiptBadgePill: {
+    paddingHorizontal: 5,
+    paddingVertical: 2,
+    borderRadius: 6,
     alignItems: 'center',
     justifyContent: 'center',
   },

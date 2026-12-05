@@ -12,6 +12,7 @@ import {
   FlatList,
   Platform,
   Switch,
+  Share,
 } from 'react-native';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { NativeStackScreenProps } from '@react-navigation/native-stack';
@@ -25,6 +26,8 @@ import { useTheme } from '../context/ThemeContext';
 import { useDialog } from '../context/DialogContext';
 import {
   createGroupInFirestore,
+  ensureGroupInviteCode,
+  buildGroupInviteMessage,
   getSavedUserContactsFromFirestore,
   Contact,
   UserProfile,
@@ -103,6 +106,7 @@ export default function CreateGroupModal({ navigation }: Props) {
 
   // Conditional Fields
   const [enableTripDates, setEnableTripDates] = useState(false);
+  const [isQuickTrip, setIsQuickTrip] = useState(false);
   const [startDate, setStartDate] = useState<Date>(new Date());
   const [endDate, setEndDate] = useState<Date>(new Date());
   const [pickerMode, setPickerMode] = useState<'start' | 'end' | null>(null);
@@ -131,6 +135,7 @@ export default function CreateGroupModal({ navigation }: Props) {
   // Screen 3 & 4 State
   const [creating, setCreating] = useState(false);
   const [createdGroupId, setCreatedGroupId] = useState<string | null>(null);
+  const [createdInviteCode, setCreatedInviteCode] = useState<string>('');
 
   const loadContactsList = useCallback(async () => {
     try {
@@ -250,6 +255,7 @@ export default function CreateGroupModal({ navigation }: Props) {
 
       const newId = await createGroupInFirestore(groupName.trim(), memberUids, {
         groupType,
+        isQuickTrip: groupType === 'Trip' ? isQuickTrip : undefined,
         photoUrl: groupPhoto || undefined,
         photoThumbnailUrl: groupPhotoThumb || undefined,
         photoMetadata: groupPhotoMetadata || undefined,
@@ -266,6 +272,7 @@ export default function CreateGroupModal({ navigation }: Props) {
       });
 
       setCreatedGroupId(newId);
+      ensureGroupInviteCode(newId).then(setCreatedInviteCode).catch(() => {});
       triggerSuccessHaptic();
       setCreating(false);
       showInterstitialAd(() => {
@@ -297,7 +304,11 @@ export default function CreateGroupModal({ navigation }: Props) {
           {/* Typography Stack */}
           <Text style={[styles.successHeadline, { color: colors.onBackground }]}>Group created!</Text>
           <Text style={[styles.successTitle, { color: colors.onSurface }]}>{groupName || 'Goa Trip'} is ready. What's next?</Text>
-          <Text style={[styles.successSubtitle, { color: colors.onSurfaceVariant }]}>Add the first expense to get started</Text>
+          <Text style={[styles.successSubtitle, { color: colors.onSurfaceVariant }]}>
+            {createdInviteCode
+              ? `Invite Code: ${createdInviteCode} • Share on WhatsApp so friends can join`
+              : 'Add the first expense or invite friends to get started'}
+          </Text>
 
           {/* Action Stack */}
           <View style={styles.actionStack}>
@@ -311,6 +322,23 @@ export default function CreateGroupModal({ navigation }: Props) {
             >
               <MaterialIcons name="add" size={20} color={colors.onPrimary} style={{ marginRight: 8 }} />
               <Text style={[styles.stitchPrimaryBtnText, { color: colors.onPrimary }]}>Add Expense</Text>
+            </TouchableOpacity>
+
+            {/* Share Invite on WhatsApp */}
+            <TouchableOpacity
+              style={[styles.stitchSecondaryBtn, { borderColor: '#16A34A', backgroundColor: '#16A34A14' }]}
+              activeOpacity={0.85}
+              onPress={async () => {
+                if (!createdGroupId) return;
+                const code = createdInviteCode || (await ensureGroupInviteCode(createdGroupId));
+                setCreatedInviteCode(code);
+                await Share.share({
+                  message: buildGroupInviteMessage(groupName || 'Trip', code),
+                });
+              }}
+            >
+              <MaterialIcons name="share" size={20} color="#16A34A" style={{ marginRight: 8 }} />
+              <Text style={[styles.stitchSecondaryBtnText, { color: '#16A34A' }]}>Share Invite Link / Code</Text>
             </TouchableOpacity>
 
             {/* Secondary Action */}
@@ -714,6 +742,19 @@ export default function CreateGroupModal({ navigation }: Props) {
         {/* Conditional Fields for Selected Group Type (Rendered BELOW Group Type) */}
         {groupType === 'Trip' && (
           <View style={styles.inputGroup}>
+            <View style={[styles.switchCard, { borderColor: colors.outlineVariant, backgroundColor: colors.surfaceContainerLowest, marginBottom: 12 }]}>
+              <View style={{ flex: 1 }}>
+                <Text style={[styles.switchTitle, { color: colors.onSurface }]}>Quick 1-day trip or outing?</Text>
+                <Text style={[styles.switchSubtitle, { color: colors.onSurfaceVariant }]}>Short hangout — invite everyone fast via WhatsApp code</Text>
+              </View>
+              <Switch
+                value={isQuickTrip}
+                onValueChange={setIsQuickTrip}
+                trackColor={{ false: colors.outlineVariant, true: colors.primary }}
+                thumbColor="#FFFFFF"
+              />
+            </View>
+
             <View style={[styles.switchCard, { borderColor: colors.outlineVariant, backgroundColor: colors.surfaceContainerLowest, marginBottom: enableTripDates ? 12 : 0 }]}>
               <View style={{ flex: 1 }}>
                 <Text style={[styles.switchTitle, { color: colors.onSurface }]}>Add trip dates?</Text>

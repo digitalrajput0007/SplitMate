@@ -6,6 +6,7 @@ import {
   TouchableOpacity,
   ScrollView,
   ActivityIndicator,
+  Share,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { NativeStackScreenProps } from '@react-navigation/native-stack';
@@ -13,6 +14,7 @@ import { MaterialIcons, Ionicons } from '@expo/vector-icons';
 import { RootStackParamList } from '../navigation/types';
 import { Colors, Spacing, BorderRadius, Typography, Shadows } from '../theme';
 import { auth, db } from '../config/firebase';
+import { PLAY_STORE_URL } from '../config/appConfig';
 import { getCurrencyConfig, formatCurrency } from '../services/currencyService';
 import {
   subscribeToGroupExpenses,
@@ -306,6 +308,23 @@ export default function SettleUpScreen({ navigation, route }: Props) {
     }
   };
 
+  const handleWhatsAppReminder = async (debt: SimplifiedDebt) => {
+    const myUpi = memberProfiles[currentUid]?.paymentHandle?.trim();
+    const grpName = group?.name || 'SplitMate';
+    const lines = [
+      `Hi ${debt.fromName}, quick SplitMate reminder!`,
+      `Pending balance for *${grpName}*: *${formatCurrency(debt.amount)}*`,
+    ];
+    if (myUpi) {
+      lines.push(`Pay via UPI: ${myUpi}`);
+    }
+    lines.push(`Open SplitMate to settle up: ${PLAY_STORE_URL}`);
+
+    try {
+      await Share.share({ message: lines.join('\n') });
+    } catch {}
+  };
+
   return (
     <SafeAreaView style={[styles.container, { backgroundColor: colors.background }]}>
       {/* Top Header with Group Photo */}
@@ -527,18 +546,27 @@ export default function SettleUpScreen({ navigation, route }: Props) {
                           </View>
                         )
                       ) : isOtherOwesMe ? (
-                        <TouchableOpacity
-                          style={[styles.primaryAction, { backgroundColor: colors.secondaryContainer }]}
-                          onPress={() => handleSendReminder(debt)}
-                          disabled={isReminding}
-                        >
-                          {isReminding ? <ActivityIndicator size="small" color={colors.onSecondaryContainer} /> : (
-                            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-                              <MaterialIcons name="notifications-active" size={16} color={colors.onSecondaryContainer} />
-                              <Text style={[styles.actionTxt, { color: colors.onSecondaryContainer }]}>Send Reminder</Text>
-                            </View>
-                          )}
-                        </TouchableOpacity>
+                        <>
+                          <TouchableOpacity
+                            style={[styles.primaryAction, { backgroundColor: colors.secondaryContainer }]}
+                            onPress={() => handleSendReminder(debt)}
+                            disabled={isReminding}
+                          >
+                            {isReminding ? <ActivityIndicator size="small" color={colors.onSecondaryContainer} /> : (
+                              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                                <MaterialIcons name="notifications-active" size={16} color={colors.onSecondaryContainer} />
+                                <Text style={[styles.actionTxt, { color: colors.onSecondaryContainer }]}>Remind</Text>
+                              </View>
+                            )}
+                          </TouchableOpacity>
+                          <TouchableOpacity
+                            style={[styles.qrIconBtn, { backgroundColor: '#16A34A14', borderColor: '#16A34A55' }]}
+                            onPress={() => handleWhatsAppReminder(debt)}
+                            accessibilityLabel="Send Reminder via WhatsApp"
+                          >
+                            <Ionicons name="logo-whatsapp" size={18} color="#16A34A" />
+                          </TouchableOpacity>
+                        </>
                       ) : null}
 
                       <TouchableOpacity

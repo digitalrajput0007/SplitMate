@@ -10,12 +10,13 @@ import { M3Skeleton } from './M3Skeleton';
 export interface SmartInsightProps {
   insights: MonthlyInsights;
   loading?: boolean;
+  hideAmounts?: boolean;
   expenses?: ExpenseData[];
   settlements?: SettlementData[];
   onPress?: () => void;
 }
 
-export function SmartInsight({ insights, loading = false, onPress }: SmartInsightProps) {
+export function SmartInsight({ insights, loading = false, hideAmounts = false, onPress }: SmartInsightProps) {
   const { colors } = useTheme();
 
   const currentMonthName = new Date().toLocaleString('default', { month: 'long' });
@@ -24,16 +25,18 @@ export function SmartInsight({ insights, loading = false, onPress }: SmartInsigh
   const largest = insights?.largestExpense;
   const hasLargest = !!(largest && largest.amount > 0 && largest.title && largest.title !== 'None');
 
+  const displayAmt = (amt: number) => (hideAmounts ? '₹ •••••' : formatCurrency(amt));
+
   // Generate dynamic contextual insight text
   let insightText = `No shared expenses recorded for ${currentMonthName} yet.`;
   if (hasLargest) {
-    insightText = `Largest spend: "${largest.title}" (${formatCurrency(largest.amount)})`;
+    insightText = `Largest spend: "${largest.title}" (${displayAmt(largest.amount)})`;
   } else if (hasSpending && hasReceived) {
-    insightText = `You've paid ${formatCurrency(insights.totalPaid)} and recovered ${formatCurrency(insights.totalReceived)} this month.`;
+    insightText = `You've paid ${displayAmt(insights.totalPaid)} and recovered ${displayAmt(insights.totalReceived)} this month.`;
   } else if (hasSpending) {
-    insightText = `You've contributed ${formatCurrency(insights.totalPaid)} across your groups this month.`;
+    insightText = `You've contributed ${displayAmt(insights.totalPaid)} across your groups this month.`;
   } else if (hasReceived) {
-    insightText = `You've received ${formatCurrency(insights.totalReceived)} in settlements this month.`;
+    insightText = `You've received ${displayAmt(insights.totalReceived)} in settlements this month.`;
   }
 
   const activeGroupsLabel = insights?.activeGroupsCount
@@ -86,7 +89,7 @@ export function SmartInsight({ insights, loading = false, onPress }: SmartInsigh
           ) : (
             <>
               <Text style={[styles.metricValue, { color: colors.onSurface }]} numberOfLines={1} adjustsFontSizeToFit>
-                {formatCurrency(insights?.totalPaid || 0)}
+                {hideAmounts ? '₹ •••••' : formatCurrency(insights?.totalPaid || 0)}
               </Text>
               <Text style={[styles.metricSub, { color: colors.onSurfaceVariant }]} numberOfLines={1}>
                 {activeGroupsLabel}
@@ -116,10 +119,10 @@ export function SmartInsight({ insights, loading = false, onPress }: SmartInsigh
                 numberOfLines={1}
                 adjustsFontSizeToFit
               >
-                {formatCurrency(insights?.totalReceived || 0)}
+                {hideAmounts ? '₹ •••••' : formatCurrency(insights?.totalReceived || 0)}
               </Text>
               <Text style={[styles.metricSub, { color: colors.onSurfaceVariant }]} numberOfLines={1}>
-                {hasReceived ? 'Recovered' : 'Settled up'}
+                {hasReceived ? 'Recovered' : 'No repayments yet'}
               </Text>
             </>
           )}

@@ -13,6 +13,7 @@ import {
   TextInput,
   Switch,
   Modal,
+  Share,
 } from 'react-native';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { NativeStackScreenProps } from '@react-navigation/native-stack';
@@ -41,6 +42,9 @@ import {
   removeMemberFromGroup,
   redistributeGroupExpensesOnMemberRemoval,
   addSettlementToFirestore,
+  ensureGroupInviteCode,
+  regenerateGroupInviteCode,
+  buildGroupInviteMessage,
 } from '../services/firestoreService';
 import { useMediaManager } from '../hooks/useMediaManager';
 import { MediaPickerSheet } from '../components/MediaPickerSheet';
@@ -126,8 +130,41 @@ export default function GroupSettingsScreen({ navigation, route }: Props) {
   const [transferAdminModalVisible, setTransferAdminModalVisible] = useState(false);
   const [selectedNewAdminUid, setSelectedNewAdminUid] = useState<string | null>(null);
   const [transferringAdmin, setTransferringAdmin] = useState(false);
+  const [sharingInvite, setSharingInvite] = useState(false);
 
   const isOwner = group?.createdBy === currentUser?.uid;
+
+  const handleShareInvite = async () => {
+    if (!groupId || sharingInvite) return;
+    setSharingInvite(true);
+    try {
+      const code = group?.inviteCode || (await ensureGroupInviteCode(groupId));
+      await Share.share({
+        message: buildGroupInviteMessage(group?.name || groupName || 'Group', code),
+      });
+    } catch (e: any) {
+      dialog.showError('Error', e?.message || 'Could not share group invite link.');
+    } finally {
+      setSharingInvite(false);
+    }
+  };
+
+  const handleResetInviteCode = () => {
+    if (!groupId || !isOwner) return;
+    dialog.showConfirm(
+      'Reset Invite Code',
+      'Generate a fresh 6-character code? The old invite link/code will stop working.',
+      async () => {
+        try {
+          const nextCode = await regenerateGroupInviteCode(groupId);
+          dialog.showSuccess('New Code Ready', `New group invite code: ${nextCode}`);
+        } catch (e: any) {
+          dialog.showError('Error', e?.message || 'Could not reset invite code.');
+        }
+      },
+      { confirmText: 'Reset Code' }
+    );
+  };
 
   useEffect(() => {
     if (groupId) {
@@ -913,6 +950,51 @@ export default function GroupSettingsScreen({ navigation, route }: Props) {
             )}
           </View>
 
+          {/* WhatsApp Invite Code / Link Card */}
+          {!group?.isDirectSplit && (
+            <View
+              style={[
+                styles.inviteCodeCard,
+                { backgroundColor: colors.surfaceContainerLowest, borderColor: colors.outlineVariant },
+              ]}
+            >
+              <View style={{ flex: 1 }}>
+                <Text style={[styles.inviteCodeLabel, { color: colors.onSurfaceVariant }]}>
+                  JOIN BY CODE OR WHATSAPP LINK
+                </Text>
+                <Text style={[styles.inviteCodeValue, { color: colors.primary }]}>
+                  {group?.inviteCode || 'Tap Share to generate'}
+                </Text>
+              </View>
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                {isOwner && group?.inviteCode && (
+                  <TouchableOpacity
+                    style={[styles.inviteResetBtn, { borderColor: colors.outlineVariant }]}
+                    onPress={handleResetInviteCode}
+                    activeOpacity={0.75}
+                  >
+                    <MaterialIcons name="refresh" size={18} color={colors.onSurfaceVariant} />
+                  </TouchableOpacity>
+                )}
+                <TouchableOpacity
+                  style={[styles.inviteShareBtn, { backgroundColor: colors.primary }]}
+                  onPress={handleShareInvite}
+                  disabled={sharingInvite}
+                  activeOpacity={0.8}
+                >
+                  {sharingInvite ? (
+                    <ActivityIndicator size="small" color={colors.onPrimary} />
+                  ) : (
+                    <>
+                      <MaterialIcons name="share" size={16} color={colors.onPrimary} />
+                      <Text style={[styles.inviteShareText, { color: colors.onPrimary }]}>Share</Text>
+                    </>
+                  )}
+                </TouchableOpacity>
+              </View>
+            </View>
+          )}
+
           <View style={[styles.membersCardContainer, { backgroundColor: colors.surfaceContainerLowest }]}>
             {acceptedUsers.map((u, index) => {
               const isMe = u.uid === currentUser?.uid;
@@ -1368,6 +1450,48 @@ const styles = StyleSheet.create({
     paddingVertical: 4,
   },
   addMemberText: {
+    ...Typography.labelMd,
+    fontWeight: '700',
+  },
+  inviteCodeCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: Spacing.md,
+    padding: Spacing.md,
+    borderRadius: BorderRadius.lg,
+    borderWidth: 1,
+    ...Shadows.card,
+  },
+  inviteCodeLabel: {
+    ...Typography.labelMd,
+    fontSize: 10,
+    fontWeight: '700',
+    letterSpacing: 0.6,
+  },
+  inviteCodeValue: {
+    ...Typography.titleMd,
+    fontWeight: '800',
+    letterSpacing: 1.5,
+    marginTop: 2,
+  },
+  inviteResetBtn: {
+    width: 36,
+    height: 36,
+    borderRadius: 10,
+    borderWidth: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  inviteShareBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 12,
+    height: 36,
+    borderRadius: 10,
+  },
+  inviteShareText: {
     ...Typography.labelMd,
     fontWeight: '700',
   },

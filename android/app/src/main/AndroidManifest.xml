@@ -50,6 +50,7 @@
         <category android:name="android.intent.category.DEFAULT"/>
         <category android:name="android.intent.category.BROWSABLE"/>
         <data android:scheme="com.splitmate.newapp"/>
+        <data android:scheme="splitmate"/>
       </intent-filter>
     </activity>
   </application>

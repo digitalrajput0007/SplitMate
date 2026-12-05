@@ -11,7 +11,10 @@ import {
   Linking,
   ActivityIndicator,
   Platform,
+  Share,
 } from 'react-native';
+import * as FileSystem from 'expo-file-system';
+import * as Sharing from 'expo-sharing';
 import { MaterialIcons } from '@expo/vector-icons';
 import { Colors } from '../constants/theme';
 import { globalDialog } from '../context/DialogContext';
@@ -26,22 +29,49 @@ const { width, height } = Dimensions.get('window');
 
 export const ImagePreviewModal = ({ visible, imageUrl, onClose }: ImagePreviewModalProps) => {
   const [downloading, setDownloading] = React.useState(false);
+  const [sharing, setSharing] = React.useState(false);
 
   if (!imageUrl) return null;
 
   const handleDownload = async () => {
     setDownloading(true);
     try {
-      // 1. Direct Fallback: Open in Browser
-      // This is 100% reliable and doesn't require native modules that might be missing (MediaLibrary/Sharing).
-      // Users can long-press the image in the browser to "Save Image".
-      console.log('Redirecting to browser for receipt download:', imageUrl);
       await Linking.openURL(imageUrl);
     } catch (error) {
       console.error('Browser redirect failed:', error);
       globalDialog.showError('Download Error', 'Could not open the receipt link.');
     } finally {
       setDownloading(false);
+    }
+  };
+
+  const handleShareImage = async () => {
+    setSharing(true);
+    try {
+      const canShareFile = await Sharing.isAvailableAsync();
+      if (!canShareFile) {
+        await Share.share({ message: imageUrl });
+        return;
+      }
+
+      let targetUri = imageUrl;
+      if (imageUrl.startsWith('http://') || imageUrl.startsWith('https://')) {
+        const destUri = `${FileSystem.cacheDirectory}splitmate_receipt_${Date.now()}.jpg`;
+        const downloaded = await FileSystem.downloadAsync(imageUrl, destUri);
+        targetUri = downloaded.uri;
+      }
+
+      await Sharing.shareAsync(targetUri, {
+        mimeType: 'image/jpeg',
+        dialogTitle: 'Share Receipt Image',
+      });
+    } catch (error) {
+      console.warn('Receipt file share failed, falling back to link:', error);
+      try {
+        await Share.share({ message: imageUrl });
+      } catch {}
+    } finally {
+      setSharing(false);
     }
   };
 
@@ -60,17 +90,33 @@ export const ImagePreviewModal = ({ visible, imageUrl, onClose }: ImagePreviewMo
               <MaterialIcons name="close" size={28} color="#FFF" />
             </TouchableOpacity>
 
-            <TouchableOpacity
-              onPress={handleDownload}
-              style={[styles.closeButton, { marginLeft: 'auto' }]}
-              disabled={downloading}
-            >
-              {downloading ? (
-                <ActivityIndicator color="#FFF" size="small" />
-              ) : (
-                <MaterialIcons name="file-download" size={28} color="#FFF" />
-              )}
-            </TouchableOpacity>
+            <View style={{ flexDirection: 'row', gap: 10, marginLeft: 'auto' }}>
+              <TouchableOpacity
+                onPress={handleShareImage}
+                style={styles.closeButton}
+                disabled={sharing || downloading}
+                accessibilityLabel="Share Receipt Image"
+              >
+                {sharing ? (
+                  <ActivityIndicator color="#FFF" size="small" />
+                ) : (
+                  <MaterialIcons name="share" size={24} color="#FFF" />
+                )}
+              </TouchableOpacity>
+
+              <TouchableOpacity
+                onPress={handleDownload}
+                style={styles.closeButton}
+                disabled={downloading || sharing}
+                accessibilityLabel="Download Receipt Image"
+              >
+                {downloading ? (
+                  <ActivityIndicator color="#FFF" size="small" />
+                ) : (
+                  <MaterialIcons name="file-download" size={26} color="#FFF" />
+                )}
+              </TouchableOpacity>
+            </View>
           </View>
           <View style={styles.imageContainer}>
             <Image

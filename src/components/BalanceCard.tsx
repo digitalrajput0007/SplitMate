@@ -11,8 +11,13 @@ interface BalanceCardProps {
   youAreOwed: number;
   youOwe: number;
   loading?: boolean;
+  hideBalance?: boolean;
+  onToggleHideBalance?: () => void;
   onSettlePress?: () => void;
+  onAddExpensePress?: () => void;
   onWalletPress?: () => void;
+  onOwedPress?: () => void;
+  onOwePress?: () => void;
 }
 
 export function BalanceCard({
@@ -20,11 +25,22 @@ export function BalanceCard({
   youAreOwed,
   youOwe,
   loading = false,
+  hideBalance = false,
+  onToggleHideBalance,
   onSettlePress,
+  onAddExpensePress,
   onWalletPress,
+  onOwedPress,
+  onOwePress,
 }: BalanceCardProps) {
-  const isPositive = totalBalance > 0;
-  const isNegative = totalBalance < 0;
+  const isPositive = totalBalance > 0.01;
+  const isNegative = totalBalance < -0.01;
+  const hasAnyUnsettled = youAreOwed > 0.01 || youOwe > 0.01 || Math.abs(totalBalance) > 0.01;
+
+  const maskText = (formatted: string) => (hideBalance ? '₹ •••••' : formatted);
+
+  const OwedWrapper: any = onOwedPress ? TouchableOpacity : View;
+  const OweWrapper: any = onOwePress ? TouchableOpacity : View;
 
   return (
     <LinearGradient
@@ -34,7 +50,7 @@ export function BalanceCard({
       style={styles.card}
     >
       {/* Background ambient radial circles */}
-      <View style={StyleSheet.absoluteFill}>
+      <View style={StyleSheet.absoluteFill} pointerEvents="none">
         <Svg height="100%" width="100%">
           <Defs>
             <SVGRadialGradient id="skyGrad1" cx="80%" cy="20%" rx="60%" ry="60%">
@@ -54,15 +70,38 @@ export function BalanceCard({
       {/* Header Row */}
       <View style={styles.headerRow}>
         <View style={styles.badgeRow}>
-          <MaterialIcons name="account-balance-wallet" size={16} color="#BAE6FD" />
+          <MaterialIcons name="account-balance-wallet" size={15} color="#BAE6FD" />
           <Text style={styles.badgeText}>TOTAL NET BALANCE</Text>
         </View>
 
-        {onWalletPress ? (
-          <TouchableOpacity style={styles.walletBtn} onPress={onWalletPress} activeOpacity={0.75}>
-            <Ionicons name="card-outline" size={18} color="#E0F2FE" />
-          </TouchableOpacity>
-        ) : null}
+        <View style={styles.headerActions}>
+          {onToggleHideBalance ? (
+            <TouchableOpacity
+              style={styles.iconPillBtn}
+              onPress={onToggleHideBalance}
+              activeOpacity={0.75}
+              accessibilityLabel={hideBalance ? 'Show balance amounts' : 'Hide balance amounts'}
+            >
+              <Ionicons
+                name={hideBalance ? 'eye-off-outline' : 'eye-outline'}
+                size={16}
+                color="#E0F2FE"
+              />
+            </TouchableOpacity>
+          ) : null}
+
+          {onWalletPress ? (
+            <TouchableOpacity
+              style={styles.walletPillBtn}
+              onPress={onWalletPress}
+              activeOpacity={0.75}
+              accessibilityLabel="Manage UPI & Payment Methods"
+            >
+              <Ionicons name="card-outline" size={15} color="#E0F2FE" />
+              <Text style={styles.walletPillText}>UPI</Text>
+            </TouchableOpacity>
+          ) : null}
+        </View>
       </View>
 
       {/* Primary Amount Display */}
@@ -71,7 +110,9 @@ export function BalanceCard({
           <View style={styles.skeletonMain} />
         ) : (
           <Text style={styles.amountValue}>
-            {totalBalance === 0
+            {hideBalance
+              ? '₹ •••••'
+              : Math.abs(totalBalance) <= 0.01
               ? formatCurrency(0)
               : totalBalance > 0
               ? `+${formatCurrency(totalBalance)}`
@@ -92,45 +133,75 @@ export function BalanceCard({
         </Text>
       )}
 
-      {/* Breakdown Row */}
+      {/* Breakdown Row (Tappable) */}
       <View style={styles.breakdownRow}>
-        {/* You are owed */}
-        <View style={styles.breakdownPill}>
+        <OwedWrapper
+          style={styles.breakdownPill}
+          onPress={onOwedPress}
+          activeOpacity={0.75}
+        >
           <View style={[styles.dotIndicator, { backgroundColor: '#4ADE80' }]} />
-          <View>
+          <View style={{ flex: 1 }}>
             <Text style={styles.breakdownLabel}>You are owed</Text>
             {loading ? (
               <View style={styles.skeletonBreakdown} />
             ) : (
-              <Text style={styles.breakdownPositive}>{formatCurrency(youAreOwed)}</Text>
+              <Text style={styles.breakdownPositive} numberOfLines={1} adjustsFontSizeToFit>
+                {maskText(formatCurrency(youAreOwed))}
+              </Text>
             )}
           </View>
-        </View>
+        </OwedWrapper>
 
         <View style={styles.dividerVertical} />
 
-        {/* You owe */}
-        <View style={styles.breakdownPill}>
+        <OweWrapper
+          style={styles.breakdownPill}
+          onPress={onOwePress}
+          activeOpacity={0.75}
+        >
           <View style={[styles.dotIndicator, { backgroundColor: '#F87171' }]} />
-          <View>
+          <View style={{ flex: 1 }}>
             <Text style={styles.breakdownLabel}>You owe</Text>
             {loading ? (
               <View style={styles.skeletonBreakdown} />
             ) : (
-              <Text style={styles.breakdownNegative}>{formatCurrency(youOwe)}</Text>
+              <Text style={styles.breakdownNegative} numberOfLines={1} adjustsFontSizeToFit>
+                {maskText(formatCurrency(youOwe))}
+              </Text>
             )}
           </View>
-        </View>
+        </OweWrapper>
       </View>
 
-      {/* CTA Button */}
-      {onSettlePress ? (
+      {/* Context-Aware Primary CTA */}
+      {hasAnyUnsettled && onSettlePress ? (
         <TouchableOpacity
           style={styles.settleBtn}
           onPress={onSettlePress}
           activeOpacity={0.85}
         >
-          <Ionicons name="swap-horizontal" size={18} color="#082F49" />
+          <Ionicons name="swap-horizontal" size={18} color="#0369A1" />
+          <Text style={styles.settleBtnText}>
+            {youOwe > 0.01 ? `Settle Up (${maskText(formatCurrency(youOwe))})` : 'Settlement Center'}
+          </Text>
+        </TouchableOpacity>
+      ) : onAddExpensePress ? (
+        <TouchableOpacity
+          style={styles.settleBtn}
+          onPress={onAddExpensePress}
+          activeOpacity={0.85}
+        >
+          <MaterialIcons name="add-circle-outline" size={18} color="#0369A1" />
+          <Text style={styles.settleBtnText}>Split New Expense</Text>
+        </TouchableOpacity>
+      ) : onSettlePress ? (
+        <TouchableOpacity
+          style={styles.settleBtn}
+          onPress={onSettlePress}
+          activeOpacity={0.85}
+        >
+          <Ionicons name="swap-horizontal" size={18} color="#0369A1" />
           <Text style={styles.settleBtnText}>Settlement Center</Text>
         </TouchableOpacity>
       ) : null}
@@ -141,7 +212,7 @@ export function BalanceCard({
 const styles = StyleSheet.create({
   card: {
     borderRadius: BorderRadius.xl,
-    padding: Spacing.lg,
+    padding: Spacing.lg - 2,
     overflow: 'hidden',
     position: 'relative',
     ...Shadows.cardElevated,
@@ -163,30 +234,45 @@ const styles = StyleSheet.create({
   },
   badgeText: {
     color: '#E0F2FE',
-    fontSize: 11,
+    fontSize: 10.5,
     fontFamily: Typography.fontFamilySemiBold,
     letterSpacing: 0.8,
   },
-  walletBtn: {
-    width: 34,
-    height: 34,
-    borderRadius: 17,
+  headerActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  iconPillBtn: {
+    width: 32,
+    height: 32,
+    borderRadius: 16,
     backgroundColor: 'rgba(255, 255, 255, 0.15)',
     alignItems: 'center',
     justifyContent: 'center',
   },
+  walletPillBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    height: 32,
+    paddingHorizontal: 10,
+    borderRadius: 16,
+    backgroundColor: 'rgba(255, 255, 255, 0.16)',
+  },
+  walletPillText: {
+    color: '#E0F2FE',
+    fontSize: 11,
+    fontFamily: Typography.fontFamilySemiBold,
+    letterSpacing: 0.4,
+  },
   amountContainer: {
     flexDirection: 'row',
     alignItems: 'baseline',
-    marginTop: Spacing.xs,
-  },
-  amountPrefix: {
-    fontSize: 32,
-    color: '#F8FAFC',
-    fontFamily: Typography.fontFamilyBold,
+    marginTop: 4,
   },
   amountValue: {
-    fontSize: 36,
+    fontSize: 34,
     color: '#FFFFFF',
     fontFamily: Typography.fontFamilyBold,
     letterSpacing: -0.6,
@@ -196,7 +282,7 @@ const styles = StyleSheet.create({
     fontSize: 13,
     fontFamily: Typography.fontFamilyMedium,
     marginTop: 2,
-    marginBottom: Spacing.md,
+    marginBottom: Spacing.md - 2,
   },
   breakdownRow: {
     flexDirection: 'row',
@@ -240,10 +326,10 @@ const styles = StyleSheet.create({
     marginHorizontal: 4,
   },
   settleBtn: {
-    marginTop: Spacing.md,
+    marginTop: Spacing.md - 2,
     backgroundColor: '#F0F9FF',
     borderRadius: BorderRadius.md,
-    paddingVertical: 12,
+    paddingVertical: 11,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
@@ -256,7 +342,7 @@ const styles = StyleSheet.create({
   },
   skeletonMain: {
     width: 150,
-    height: 38,
+    height: 36,
     borderRadius: BorderRadius.md,
     backgroundColor: 'rgba(255, 255, 255, 0.22)',
     marginVertical: 3,
@@ -267,7 +353,7 @@ const styles = StyleSheet.create({
     borderRadius: BorderRadius.sm,
     backgroundColor: 'rgba(255, 255, 255, 0.18)',
     marginTop: 4,
-    marginBottom: Spacing.md,
+    marginBottom: Spacing.md - 2,
   },
   skeletonBreakdown: {
     width: 68,

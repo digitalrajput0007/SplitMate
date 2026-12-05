@@ -10,6 +10,7 @@ import {
   deleteDoc, 
   query, 
   where, 
+  limit,
   onSnapshot, 
   serverTimestamp, 
   orderBy,
@@ -21,6 +22,7 @@ import { getCurrencyConfig, formatCurrency } from './currencyService';
 export { formatCurrency };
 import { db, auth } from '../config/firebase';
 import { parseFirestoreDate, formatFirestoreDate, getCurrentBillingMonth, getExpenseBillingMonth } from '../utils/dateUtils';
+import { PLAY_STORE_URL } from '../config/appConfig';
 import { NotificationService } from './NotificationService';
 import { captureError } from '../config/sentry';
 import { TelemetryService } from './telemetryService';
@@ -354,6 +356,8 @@ export interface GroupData {
   };
   createdBy: string;
   createdAt: any;
+  inviteCode?: string;
+  isQuickTrip?: boolean;
   isArchived?: boolean;
   isDirectSplit?: boolean;
   directPairKey?: string;
@@ -361,6 +365,13 @@ export interface GroupData {
   setupMonthlySplit?: boolean;
   balanceLabel?: 'owed' | 'owe' | 'settled';
   balanceAmount?: string;
+}
+
+export interface ExpenseEditEntry {
+  editedBy: string;
+  editedByName: string;
+  editedAt: string;
+  summary: string;
 }
 
 export interface ExpenseData {
@@ -388,6 +399,7 @@ export interface ExpenseData {
     mimeType: string;
     createdAt: number;
   };
+  editHistory?: ExpenseEditEntry[];
   createdAt?: any;
 }
 
@@ -437,6 +449,7 @@ export interface ActivityItem {
   subtitle: string;
   amount: number;
   category?: string;
+  groupId?: string;
   groupName?: string;
   date: string;
   rawTimestamp: number;
@@ -899,6 +912,7 @@ export const createGroupInFirestore = async (
     balanceAlertThreshold?: number;
     enableFlatmateSettleReminder?: boolean;
     flatmateReminderDate?: string;
+    isQuickTrip?: boolean;
   }
 ): Promise<string> => {
   try {
@@ -927,6 +941,8 @@ export const createGroupInFirestore = async (
       memberExistingExpensesPreference: existingExpensesPrefMap,
       createdBy: currentUser.uid,
       createdAt: serverTimestamp(),
+      inviteCode: generateGroupInviteCode(),
+      ...(extraDetails?.isQuickTrip !== undefined && { isQuickTrip: extraDetails.isQuickTrip }),
       ...(extraDetails?.groupType && { groupType: extraDetails.groupType }),
       ...(extraDetails?.photoUrl && { photoUrl: extraDetails.photoUrl }),
       ...(extraDetails?.photoThumbnailUrl && { photoThumbnailUrl: extraDetails.photoThumbnailUrl }),
@@ -985,6 +1001,139 @@ export const createGroupInFirestore = async (
     console.error('Error creating group in Firestore:', error);
     throw error;
   }
+};
+
+const INVITE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+
+export function generateGroupInviteCode(length = 6): string {
+  let code = '';
+  for (let i = 0; i < length; i++) {
+    code += INVITE_ALPHABET.charAt(Math.floor(Math.random() * INVITE_ALPHABET.length));
+  }
+  return code;
+}
+
+/**
+ * Extracts a 6-character group invite code from raw user input, deep link (splitmate://join/ABC123),
+ * or pasted WhatsApp invite text.
+ */
+export function extractInviteCodeFromInput(raw: string): string {
+  const trimmed = (raw || '').trim();
+  if (!trimmed) return '';
+
+  const deepLinkMatch = trimmed.match(/join\/([A-Za-z0-9]{6,10})\b/i);
+  if (deepLinkMatch) return deepLinkMatch[1].toUpperCase();
+
+  const codePhraseMatch = trimmed.match(/(?:code|invite)\s*[:#-]\s*([A-Za-z0-9]{6,10})\b/i);
+  if (codePhraseMatch) return codePhraseMatch[1].toUpperCase();
+
+  const upperClean = trimmed.toUpperCase().replace(/[^A-Z0-9]/g, '');
+  if (upperClean.length === 6) return upperClean;
+
+  const tokenMatch = trimmed.toUpperCase().match(/\b[A-HJ-NP-Z2-9]{6}\b/);
+  return tokenMatch ? tokenMatch[0] : upperClean.slice(0, 6);
+}
+
+export function buildGroupInviteMessage(groupName: string, inviteCode: string): string {
+  const safeName = (groupName || 'our SplitMate group').trim();
+  const code = inviteCode.toUpperCase();
+  return (
+    `Join *${safeName}* on SplitMate to split expenses together!\n\n` +
+    `Invite Code: *${code}*\n` +
+    `Direct Link: splitmate://join/${code}\n\n` +
+    `Open SplitMate → Groups → *Join Code* and enter *${code}*.\n` +
+    `Need the app? ${PLAY_STORE_URL}`
+  );
+}
+
+export const ensureGroupInviteCode = async (groupId: string): Promise<string> => {
+  const groupRef = doc(db, 'groups', groupId);
+  const snap = await getDoc(groupRef);
+  if (!snap.exists()) throw new Error('Group not found');
+
+  const data = snap.data() as GroupData;
+  if (data.inviteCode && data.inviteCode.trim().length >= 6) {
+    return data.inviteCode.trim().toUpperCase();
+  }
+
+  const newCode = generateGroupInviteCode();
+  await updateDoc(groupRef, { inviteCode: newCode });
+  return newCode;
+};
+
+export const regenerateGroupInviteCode = async (groupId: string): Promise<string> => {
+  const newCode = generateGroupInviteCode();
+  await updateDoc(doc(db, 'groups', groupId), { inviteCode: newCode });
+  return newCode;
+};
+
+export const findGroupByInviteCode = async (codeOrLink: string): Promise<GroupData | null> => {
+  const normalized = extractInviteCodeFromInput(codeOrLink);
+  if (!normalized || normalized.length < 6) return null;
+
+  const q = query(collection(db, 'groups'), where('inviteCode', '==', normalized), limit(1));
+  const snap = await getDocs(q);
+  if (snap.empty) return null;
+
+  const docSnap = snap.docs[0];
+  return { groupId: docSnap.id, ...docSnap.data() } as GroupData;
+};
+
+export const joinGroupByInviteCode = async (
+  codeOrLink: string,
+  includeExistingExpenses: boolean = false
+): Promise<{ groupId: string; groupName: string; alreadyMember: boolean }> => {
+  const currentUser = auth.currentUser;
+  if (!currentUser) throw new Error('Please sign in to join a group.');
+
+  const group = await findGroupByInviteCode(codeOrLink);
+  if (!group) {
+    throw new Error('Invalid or expired invite code. Please check with the group admin.');
+  }
+  if (group.isArchived) {
+    throw new Error('This group has been archived by the admin.');
+  }
+
+  const existingMembers = group.memberIds || [];
+  if (existingMembers.includes(currentUser.uid)) {
+    return { groupId: group.groupId, groupName: group.name, alreadyMember: true };
+  }
+
+  const groupRef = doc(db, 'groups', group.groupId);
+  await updateDoc(groupRef, {
+    memberIds: arrayUnion(currentUser.uid),
+    [`membersJoinedAt.${currentUser.uid}`]: Date.now(),
+    [`memberExistingExpensesPreference.${currentUser.uid}`]: includeExistingExpenses,
+  });
+
+  // Clean up any matching pending invitations in background
+  try {
+    const invSnap = await getDocs(
+      query(
+        collection(db, 'groupInvitations'),
+        where('groupId', '==', group.groupId),
+        where('toUserId', '==', currentUser.uid)
+      )
+    );
+    await Promise.all(
+      invSnap.docs.map((d) => updateDoc(d.ref, { status: 'accepted' }).catch(() => {}))
+    );
+  } catch {}
+
+  // Log join activity in background
+  try {
+    const actRef = doc(collection(db, 'activities'));
+    await setDoc(actRef, {
+      activityId: actRef.id,
+      groupId: group.groupId,
+      type: 'member',
+      title: `${currentUser.displayName || 'Someone'} joined via invite code`,
+      actorUid: currentUser.uid,
+      createdAt: serverTimestamp(),
+    });
+  } catch {}
+
+  return { groupId: group.groupId, groupName: group.name, alreadyMember: false };
 };
 
 export const getOrCreateDirectSplitGroup = async (
@@ -2127,39 +2276,73 @@ export const updateExpenseInFirestore = async (expenseId: string, data: Partial<
     const user = auth.currentUser;
     const expenseRef = doc(db, 'expenses', expenseId);
 
+    // Read previous snapshot before writing so diff/editHistory reflects exact old values
+    let oldExpense: ExpenseData | null = null;
+    try {
+      const cachedSnap = await getDocFromCache(expenseRef).catch(() => null);
+      if (cachedSnap?.exists()) {
+        oldExpense = cachedSnap.data() as ExpenseData;
+      } else {
+        const serverSnap = await getDoc(expenseRef);
+        if (serverSnap.exists()) oldExpense = serverSnap.data() as ExpenseData;
+      }
+    } catch {}
+
     const billingMonth = data.billingMonth || (data.date ? getExpenseBillingMonth(data as any) : undefined);
+    const changes: string[] = [];
+    if (oldExpense) {
+      if (data.amount !== undefined && data.amount !== oldExpense.amount) {
+        changes.push(`Amount: ₹${oldExpense.amount} → ₹${data.amount}`);
+      }
+      if (data.title !== undefined && data.title.trim() !== oldExpense.title) {
+        changes.push(`Title: "${oldExpense.title}" → "${data.title.trim()}"`);
+      }
+      if (data.category !== undefined && data.category !== oldExpense.category) {
+        changes.push(`Category: ${oldExpense.category} → ${data.category}`);
+      }
+      if (data.paidBy !== undefined && data.paidBy !== oldExpense.paidBy) {
+        changes.push('Payer changed');
+      }
+      if (data.splitType !== undefined && data.splitType !== oldExpense.splitType) {
+        changes.push(`Split: ${oldExpense.splitType} → ${data.splitType}`);
+      }
+    }
+    const changeSummary = changes.length > 0 ? changes.join(', ') : 'Details updated';
+    const editEntry: ExpenseEditEntry | null = user
+      ? {
+          editedBy: user.uid,
+          editedByName: user.displayName || 'Member',
+          editedAt: new Date().toISOString(),
+          summary: changeSummary,
+        }
+      : null;
+
     const updatePayload = sanitizeData({
       ...data,
       ...(billingMonth ? { billingMonth } : {}),
       updatedAt: serverTimestamp(),
     });
-    
+
     // Instantly execute primary write
     const writePromise = setDoc(expenseRef, updatePayload, { merge: true });
 
-    // Perform old snapshot comparison, activity logging, and notification dispatch asynchronously in background
+    // Perform edit history append, subcollection sync, activity logging, and notifications in background
     (async () => {
       try {
-        const oldSnap = await getDoc(expenseRef);
-        const oldExpense = oldSnap.exists() ? (oldSnap.data() as ExpenseData) : null;
+        await writePromise;
+        if (editEntry) {
+          await updateDoc(expenseRef, { editHistory: arrayUnion(editEntry) }).catch(() => {});
+        }
+        if (!oldExpense) {
+          const fallbackSnap = await getDoc(expenseRef);
+          oldExpense = fallbackSnap.exists() ? (fallbackSnap.data() as ExpenseData) : null;
+        }
 
         if (oldExpense?.groupId) {
           const subcollExpenseRef = doc(db, 'groups', oldExpense.groupId, 'expenses', expenseId);
           await setDoc(subcollExpenseRef, updatePayload, { merge: true }).catch(() => {});
 
           if (user) {
-            const changes: string[] = [];
-            if (data.amount !== undefined && data.amount !== oldExpense.amount) {
-              changes.push(`Amount: ₹${oldExpense.amount} → ₹${data.amount}`);
-            }
-            if (data.title !== undefined && data.title.trim() !== oldExpense.title) {
-              changes.push(`Title: "${oldExpense.title}" → "${data.title.trim()}"`);
-            }
-            if (data.category !== undefined && data.category !== oldExpense.category) {
-              changes.push(`Category: ${oldExpense.category} → ${data.category}`);
-            }
-            const changeSummary = changes.length > 0 ? changes.join(', ') : 'Details updated';
-
             // Log activity
             const actRef = doc(collection(db, 'activities'));
             setDoc(actRef, {
@@ -2173,7 +2356,9 @@ export const updateExpenseInFirestore = async (expenseId: string, data: Partial<
             }).catch(() => {});
 
             // Send notification to all other group members showing changed values
-            const groupSnap = await getDoc(doc(db, 'groups', oldExpense.groupId));
+            const prevTitle = oldExpense.title;
+            const prevGroupId = oldExpense.groupId;
+            const groupSnap = await getDoc(doc(db, 'groups', prevGroupId));
             if (groupSnap.exists()) {
               const gData = groupSnap.data() as GroupData;
               const otherMembers = (gData.memberIds || []).filter((uid) => uid !== user.uid);
@@ -2182,8 +2367,8 @@ export const updateExpenseInFirestore = async (expenseId: string, data: Partial<
                 NotificationService.notifyUser(uid, {
                   type: 'EXPENSE',
                   title: 'Expense Updated',
-                  message: `${user.displayName || 'Someone'} updated "${oldExpense.title}" in ${gData.name} (${changeSummary})`,
-                  data: { groupId: oldExpense.groupId, expenseId, groupName: gData.name },
+                  message: `${user.displayName || 'Someone'} updated "${prevTitle}" in ${gData.name} (${changeSummary})`,
+                  data: { groupId: prevGroupId, expenseId, groupName: gData.name },
                 })
               );
               await Promise.all(notifyOps);
@@ -2617,6 +2802,7 @@ export interface ActivityItem {
   subtitle: string;
   amount: number;
   category?: string;
+  groupId?: string;
   groupName?: string;
   date: string;
   rawTimestamp: number;
@@ -2689,6 +2875,7 @@ export const subscribeUserActivityFeed = (
           subtitle: `Added in ${exp.groupName || 'Group'}`,
           amount: exp.amount,
           category: exp.category,
+          groupId: exp.groupId,
           groupName: exp.groupName,
           date: dObj.toLocaleDateString('en-IN', { month: 'short', day: 'numeric' }),
           rawTimestamp: rawTime,
@@ -2708,6 +2895,8 @@ export const subscribeUserActivityFeed = (
           subtitle: `Recorded in ${set.groupName || 'Group'}`,
           amount: set.amount,
           category: '💸',
+          groupId: set.groupId,
+          groupName: set.groupName,
           date: dObj.toLocaleDateString('en-IN', { month: 'short', day: 'numeric' }),
           rawTimestamp: rawTime,
           actorUid: set.fromUserId,
@@ -2726,6 +2915,8 @@ export const subscribeUserActivityFeed = (
           subtitle: `New group started!`,
           amount: 0,
           category: '👥',
+          groupId: g.groupId,
+          groupName: g.name,
           date: dObj.toLocaleDateString('en-IN', { month: 'short', day: 'numeric' }),
           rawTimestamp: rawTime,
           actorUid: g.createdBy,
@@ -2744,6 +2935,7 @@ export const subscribeUserActivityFeed = (
           subtitle: `Sent in ${rem.groupName || 'Group'}`,
           amount: rem.amount || 0,
           category: '🔔',
+          groupId: rem.groupId,
           groupName: rem.groupName,
           date: dObj.toLocaleDateString('en-IN', { month: 'short', day: 'numeric' }),
           rawTimestamp: rawTime,

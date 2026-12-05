@@ -1431,12 +1431,17 @@ export default function AnalyticsScreen() {
                               <MaterialIcons name={norm.icon as any} size={18} color={norm.color} />
                             </View>
                             <View style={{ flex: 1 }}>
-                              <Text
-                                style={[styles.topExpenseTitle, { color: colors.onSurface }]}
-                                numberOfLines={1}
-                              >
-                                {exp.title}
-                              </Text>
+                              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5 }}>
+                                <Text
+                                  style={[styles.topExpenseTitle, { color: colors.onSurface, flexShrink: 1 }]}
+                                  numberOfLines={1}
+                                >
+                                  {exp.title}
+                                </Text>
+                                {!!exp.receiptUrl && (
+                                  <MaterialIcons name="receipt" size={13} color={colors.primary} />
+                                )}
+                              </View>
                               <Text
                                 style={[
                                   styles.topExpenseMeta,

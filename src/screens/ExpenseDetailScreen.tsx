@@ -13,6 +13,8 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { NativeStackScreenProps } from '@react-navigation/native-stack';
 import { MaterialIcons } from '@expo/vector-icons';
+import * as FileSystem from 'expo-file-system';
+import * as Sharing from 'expo-sharing';
 import { RootStackParamList } from '../navigation/types';
 import { Colors, Spacing, BorderRadius, Typography, Shadows } from '../constants/theme';
 import { formatCurrency } from '../services/currencyService';
@@ -36,6 +38,7 @@ import { triggerSuccessHaptic } from '../utils/haptics';
 import { getEffectivePayers } from '../services/debtSimplifier';
 import ExpenseForm, { ExpenseFormData } from '../components/ExpenseForm';
 import { ImagePreviewModal } from '../components/ImagePreviewModal';
+import { M3BottomSheet } from '../components/M3BottomSheet';
 import { useMediaManager } from '../hooks/useMediaManager';
 import { MediaPickerSheet } from '../components/MediaPickerSheet';
 import { BannerAdSlot } from '../components/BannerAdSlot';
@@ -55,11 +58,15 @@ export default function ExpenseDetailScreen({ navigation, route }: Props) {
   const [saving, setSaving] = useState(false);
   const [group, setGroup] = useState<GroupData | null>(null);
   const [memberMap, setMemberMap] = useState<Record<string, string>>({});
+  const [realNameMap, setRealNameMap] = useState<Record<string, string>>({});
   const [comments, setComments] = useState<ExpenseComment[]>([]);
   const [newComment, setNewComment] = useState('');
   const [showComments, setShowComments] = useState(false);
+  const [showEditHistory, setShowEditHistory] = useState(false);
   const [sendingComment, setSendingComment] = useState(false);
   const [showImagePreview, setShowImagePreview] = useState(false);
+  const [showShareSheet, setShowShareSheet] = useState(false);
+  const [sharingReceiptFile, setSharingReceiptFile] = useState(false);
 
   const {
     isUploading,
@@ -106,15 +113,22 @@ export default function ExpenseDetailScreen({ navigation, route }: Props) {
           // Fetch names for all member IDs
           const allUsers = await getAllUsersFromFirestore();
           const mapping: Record<string, string> = {};
+          const realMapping: Record<string, string> = {};
           data.memberIds.forEach((uid) => {
             const user = allUsers.find(u => u.uid === uid);
             if (user) {
               mapping[uid] = uid === currentUser?.uid ? 'You' : user.name;
+              realMapping[uid] = user.name;
             } else {
-              mapping[uid] = 'Member';
+              mapping[uid] = uid === currentUser?.uid ? 'You' : 'Member';
+              realMapping[uid] =
+                uid === currentUser?.uid
+                  ? currentUser?.displayName || currentUser?.email?.split('@')[0] || 'Member'
+                  : 'Member';
             }
           });
           setMemberMap(mapping);
+          setRealNameMap(realMapping);
         }
       });
       return () => unsub();
@@ -144,8 +158,8 @@ export default function ExpenseDetailScreen({ navigation, route }: Props) {
   const payerName =
     activePayers.length > 1
       ? activePayers
-          .map(([uid, amt]) => `${memberMap[uid] || 'Member'} (${formatCurrency(amt)})`)
-          .join(' & ')
+        .map(([uid, amt]) => `${memberMap[uid] || 'Member'} (${formatCurrency(amt)})`)
+        .join(' & ')
       : memberMap[expense.paidBy] || 'Unknown';
   const isCreator = (expense.createdBy || expense.paidBy) === currentUser?.uid;
 
@@ -200,15 +214,90 @@ export default function ExpenseDetailScreen({ navigation, route }: Props) {
     }
   };
 
-  const handleShare = async () => {
+  const shareTextSummary = async () => {
     if (!expense) return;
     try {
-      const shareMessage = `SplitMate Expense: ${expense.title}\nAmount: ${formatCurrency(expense.amount)}\nPaid by: ${payerName}\nGroup: ${group?.name || ''}`;
+      const getShareDisplayName = (uid: string) =>
+        realNameMap[uid] ||
+        (uid === currentUser?.uid
+          ? currentUser?.displayName || currentUser?.email?.split('@')[0] || 'Member'
+          : memberMap[uid] || 'Member');
+
+      const sharePayerName =
+        activePayers.length > 1
+          ? activePayers
+              .map(([uid, amt]) => `${getShareDisplayName(uid)} (${formatCurrency(amt)})`)
+              .join(' & ')
+          : getShareDisplayName(expense.paidBy);
+
+      const splitLines = Object.entries(expense.splitDetails || {})
+        .filter(([, share]) => share > 0)
+        .map(([uid, share]) => `• ${getShareDisplayName(uid)}: ${formatCurrency(share)}`);
+
+      const parts = [
+        `*${expense.title}* — ${formatCurrency(expense.amount)}`,
+        `Group: ${group?.name || 'SplitMate'} • ${expense.category}`,
+        `Date: ${formatDate(expense.createdAt)}`,
+        `Paid by: ${sharePayerName}`,
+      ];
+
+      if (splitLines.length > 0) {
+        parts.push('', 'Split Breakdown:', ...splitLines);
+      }
+      if (expense.notes?.trim()) {
+        parts.push('', `Notes: ${expense.notes.trim()}`);
+      }
+      if (expense.receiptUrl) {
+        parts.push('', 'Receipt: Attached (view photo in SplitMate)');
+      }
+      parts.push('', '— Shared via SplitMate');
+
       await Share.share({
-        message: shareMessage,
+        message: parts.join('\n'),
       });
     } catch (e) {
       console.log('Share error:', e);
+    }
+  };
+
+  const shareReceiptImage = async () => {
+    if (!expense?.receiptUrl || sharingReceiptFile) return;
+    setSharingReceiptFile(true);
+    try {
+      const canShare = await Sharing.isAvailableAsync();
+      if (!canShare) {
+        setShowShareSheet(false);
+        await shareTextSummary();
+        return;
+      }
+
+      let targetUri = expense.receiptUrl;
+      if (targetUri.startsWith('http://') || targetUri.startsWith('https://')) {
+        const safeName = (expense.title || 'receipt').replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 24);
+        const destUri = `${FileSystem.cacheDirectory}splitmate_${safeName}_${Date.now()}.jpg`;
+        const downloaded = await FileSystem.downloadAsync(targetUri, destUri);
+        targetUri = downloaded.uri;
+      }
+
+      setShowShareSheet(false);
+      await Sharing.shareAsync(targetUri, {
+        mimeType: 'image/jpeg',
+        dialogTitle: `Receipt: ${expense.title}`,
+      });
+    } catch (e) {
+      console.warn('Receipt share failed:', e);
+      dialog.showError('Share Failed', 'Could not prepare receipt image for sharing.');
+    } finally {
+      setSharingReceiptFile(false);
+    }
+  };
+
+  const handleShare = async () => {
+    if (!expense) return;
+    if (expense.receiptUrl) {
+      setShowShareSheet(true);
+    } else {
+      await shareTextSummary();
     }
   };
 
@@ -293,18 +382,18 @@ export default function ExpenseDetailScreen({ navigation, route }: Props) {
               {Object.entries(expense.splitDetails || {})
                 .filter(([, share]) => share > 0)
                 .map(([memberId, share], index, arr) => {
-                const mName = memberMap[memberId] || 'Member';
-                return (
-                  <View key={memberId} style={[styles.breakdownRow, index !== arr.length - 1 && { borderBottomWidth: 1, borderBottomColor: colors.divider }]}>
-                    <Text style={[styles.memberName, { color: colors.onSurface }]}>
-                      {(payers[memberId] || 0) > 0
-                        ? `${mName} (Paid ${formatCurrency(payers[memberId])})`
-                        : mName}
-                    </Text>
-                    <Text style={[styles.memberShare, { color: colors.primary }]}>{formatCurrency(share)}</Text>
-                  </View>
-                );
-              })}
+                  const mName = memberMap[memberId] || 'Member';
+                  return (
+                    <View key={memberId} style={[styles.breakdownRow, index !== arr.length - 1 && { borderBottomWidth: 1, borderBottomColor: colors.divider }]}>
+                      <Text style={[styles.memberName, { color: colors.onSurface }]}>
+                        {(payers[memberId] || 0) > 0
+                          ? `${mName} (Paid ${formatCurrency(payers[memberId])})`
+                          : mName}
+                      </Text>
+                      <Text style={[styles.memberShare, { color: colors.primary }]}>{formatCurrency(share)}</Text>
+                    </View>
+                  );
+                })}
             </View>
           </View>
 
@@ -343,6 +432,71 @@ export default function ExpenseDetailScreen({ navigation, route }: Props) {
               Created on {formatDateTime(expense.createdAt)}
             </Text>
           </View>
+
+          {/* 6.5 Edit History (when modified) */}
+          {(expense.editHistory?.length || 0) > 0 && (
+            <View style={{ marginBottom: Spacing.md }}>
+              <TouchableOpacity
+                style={[
+                  styles.editHistoryHeader,
+                  { backgroundColor: colors.surfaceContainerLow, borderColor: colors.divider },
+                ]}
+                onPress={() => setShowEditHistory((v) => !v)}
+                activeOpacity={0.75}
+              >
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                  <MaterialIcons name="history" size={18} color={colors.primary} />
+                  <Text style={[styles.actionChipText, { color: colors.onSurface }]}>
+                    Edit History ({expense.editHistory!.length})
+                  </Text>
+                </View>
+                <MaterialIcons
+                  name={showEditHistory ? 'expand-less' : 'expand-more'}
+                  size={20}
+                  color={colors.onSurfaceVariant}
+                />
+              </TouchableOpacity>
+
+              {showEditHistory && (
+                <View
+                  style={[
+                    styles.editHistoryList,
+                    { backgroundColor: colors.surfaceContainerLowest, borderColor: colors.divider },
+                  ]}
+                >
+                  {[...expense.editHistory!].reverse().map((entry, idx) => (
+                    <View
+                      key={`${entry.editedAt}_${idx}`}
+                      style={[
+                        styles.editHistoryItem,
+                        idx !== expense.editHistory!.length - 1 && {
+                          borderBottomWidth: StyleSheet.hairlineWidth,
+                          borderBottomColor: colors.divider,
+                        },
+                      ]}
+                    >
+                      <View style={styles.commentHeader}>
+                        <Text style={[styles.commentUser, { color: colors.primary }]}>
+                          {entry.editedByName}
+                        </Text>
+                        <Text style={[styles.commentTime, { color: colors.onSurfaceVariant }]}>
+                          {new Date(entry.editedAt).toLocaleString('en-IN', {
+                            day: 'numeric',
+                            month: 'short',
+                            hour: '2-digit',
+                            minute: '2-digit',
+                          })}
+                        </Text>
+                      </View>
+                      <Text style={[styles.commentText, { color: colors.onSurfaceVariant, marginTop: 2 }]}>
+                        {entry.summary}
+                      </Text>
+                    </View>
+                  ))}
+                </View>
+              )}
+            </View>
+          )}
 
           {/* 7. Secondary Actions */}
           <View style={styles.secondaryActions}>
@@ -437,6 +591,66 @@ export default function ExpenseDetailScreen({ navigation, route }: Props) {
         onFiles={browseFiles}
         title="Attach Receipt"
       />
+
+      <M3BottomSheet
+        visible={showShareSheet}
+        onDismiss={() => setShowShareSheet(false)}
+        title="Share Expense on WhatsApp"
+      >
+        <View style={styles.shareSheetContent}>
+          <TouchableOpacity
+            style={[
+              styles.shareOptionCard,
+              { backgroundColor: colors.primaryContainer + '55', borderColor: colors.primary + '45' },
+            ]}
+            onPress={shareReceiptImage}
+            disabled={sharingReceiptFile}
+            activeOpacity={0.8}
+          >
+            <View style={[styles.shareOptionIcon, { backgroundColor: colors.primary }]}>
+              {sharingReceiptFile ? (
+                <ActivityIndicator size="small" color={colors.onPrimary} />
+              ) : (
+                <MaterialIcons name="image" size={20} color={colors.onPrimary} />
+              )}
+            </View>
+            <View style={{ flex: 1 }}>
+              <Text style={[styles.shareOptionTitle, { color: colors.onSurface }]}>
+                Share Receipt Image
+              </Text>
+              <Text style={[styles.shareOptionSub, { color: colors.onSurfaceVariant }]}>
+                Sends the attached receipt photo directly without any raw URL
+              </Text>
+            </View>
+            <MaterialIcons name="chevron-right" size={22} color={colors.primary} />
+          </TouchableOpacity>
+
+          <TouchableOpacity
+            style={[
+              styles.shareOptionCard,
+              { backgroundColor: colors.surfaceContainerLow, borderColor: colors.divider },
+            ]}
+            onPress={async () => {
+              setShowShareSheet(false);
+              await shareTextSummary();
+            }}
+            activeOpacity={0.8}
+          >
+            <View style={[styles.shareOptionIcon, { backgroundColor: colors.secondaryContainer }]}>
+              <MaterialIcons name="receipt-long" size={20} color={colors.onSecondaryContainer} />
+            </View>
+            <View style={{ flex: 1 }}>
+              <Text style={[styles.shareOptionTitle, { color: colors.onSurface }]}>
+                Share Split Summary Text
+              </Text>
+              <Text style={[styles.shareOptionSub, { color: colors.onSurfaceVariant }]}>
+                Clean WhatsApp message with payer & per-person breakdown
+              </Text>
+            </View>
+            <MaterialIcons name="chevron-right" size={22} color={colors.onSurfaceVariant} />
+          </TouchableOpacity>
+        </View>
+      </M3BottomSheet>
 
       <BannerAdSlot style={{ marginVertical: 0 }} />
     </SafeAreaView>
@@ -647,5 +861,52 @@ const styles = StyleSheet.create({
     ...Shadows.button,
   },
   deleteBtnText: { ...Typography.titleMd, fontWeight: '700' },
+  editHistoryHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: Spacing.md,
+    paddingVertical: 12,
+    borderRadius: BorderRadius.md,
+    borderWidth: 1,
+  },
+  editHistoryList: {
+    marginTop: 6,
+    borderRadius: BorderRadius.md,
+    borderWidth: 1,
+    overflow: 'hidden',
+  },
+  editHistoryItem: {
+    paddingHorizontal: Spacing.md,
+    paddingVertical: 10,
+  },
+  shareSheetContent: {
+    gap: Spacing.sm,
+    paddingBottom: Spacing.md,
+  },
+  shareOptionCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: Spacing.md,
+    padding: Spacing.md,
+    borderRadius: BorderRadius.lg,
+    borderWidth: 1,
+  },
+  shareOptionIcon: {
+    width: 40,
+    height: 40,
+    borderRadius: 20,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  shareOptionTitle: {
+    ...Typography.titleSm,
+    fontWeight: '700',
+  },
+  shareOptionSub: {
+    ...Typography.bodySm,
+    fontSize: 12,
+    marginTop: 2,
+  },
   center: { flex: 1, alignItems: 'center', justifyContent: 'center' },
 });

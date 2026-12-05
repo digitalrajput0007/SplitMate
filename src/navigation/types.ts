@@ -16,7 +16,7 @@ export type RootStackParamList = {
   ForgotPassword: { email?: string };
   Contacts: undefined;
   Analytics: { groupId?: string; dateFilter?: string; openDownloadModal?: boolean } | undefined;
-  AddExpense: { groupId?: string; groupName?: string; initialBillingMonth?: string } | undefined;
+  AddExpense: { groupId?: string; groupName?: string; initialBillingMonth?: string; autoScanReceipt?: boolean } | undefined;
   CreateGroup: undefined;
   GroupDetail: { groupId: string; groupName: string };
   SettleUp: { groupId: string; billingMonth?: string };

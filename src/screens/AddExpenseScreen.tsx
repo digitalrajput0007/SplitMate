@@ -40,7 +40,8 @@ export default function AddExpenseScreen({ navigation, route }: Props) {
   const { colors } = useTheme();
   const dialog = useDialog();
   const currentUser = auth.currentUser;
-  const { groupId, groupName, initialBillingMonth } = route.params || {};
+  const { groupId, groupName, initialBillingMonth, autoScanReceipt } = route.params || {};
+  const autoScanTriggeredRef = useRef(false);
 
   const [group, setGroup] = useState<GroupData | null>(null);
   const [activeMembers, setActiveMembers] = useState<UserProfile[]>([]);
@@ -150,6 +151,16 @@ export default function AddExpenseScreen({ navigation, route }: Props) {
       unsubMembers();
     };
   }, [groupId]);
+
+  useEffect(() => {
+    if (autoScanReceipt && !loading && !autoScanTriggeredRef.current) {
+      autoScanTriggeredRef.current = true;
+      const timer = setTimeout(() => {
+        handleRequestScanReceipt();
+      }, 250);
+      return () => clearTimeout(timer);
+    }
+  }, [autoScanReceipt, loading]);
 
   const handleSave = async (formData: ExpenseFormData) => {
     setSubmitting(true);

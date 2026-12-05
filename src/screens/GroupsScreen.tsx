@@ -11,12 +11,15 @@ import {
   Platform,
   LayoutAnimation,
   UIManager,
+  TextInput,
+  Switch,
 } from 'react-native';
 import { useNavigation } from '@react-navigation/native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { MaterialIcons, Ionicons } from '@expo/vector-icons';
 import { Colors, Spacing, BorderRadius, Typography, Shadows } from '../constants/theme';
 import { useTheme } from '../context/ThemeContext';
+import { useDialog } from '../context/DialogContext';
 import { GroupCard } from '../components/GroupCard';
 import { parseFirestoreDate } from '../utils/dateUtils';
 import { M3SearchBar } from '../components/M3SearchBar';
@@ -26,10 +29,13 @@ import { EmptyStateIllustration } from '../components/EmptyIllustration';
 import { BannerAdSlot } from '../components/BannerAdSlot';
 import { useUserGroups } from '../hooks/useUserGroups';
 import { formatCurrency } from '../services/currencyService';
+import { triggerSuccessHaptic } from '../utils/haptics';
 import {
   UserProfile,
   getAllUsersFromFirestore,
-  subscribeToUserProfile
+  subscribeToUserProfile,
+  joinGroupByInviteCode,
+  extractInviteCodeFromInput,
 } from '../services/firestoreService';
 
 if (Platform.OS === 'android' && UIManager.setLayoutAnimationEnabledExperimental) {
@@ -50,6 +56,7 @@ export default function GroupsScreen() {
   const navigation = useNavigation<any>();
   const insets = useSafeAreaInsets();
   const { colors, isDark } = useTheme();
+  const dialog = useDialog();
 
   const { groups, archivedGroups, groupBalances, loading, balancesLoading, refreshGroups, currentUser } = useUserGroups();
 
@@ -57,6 +64,10 @@ export default function GroupsScreen() {
   const [activeFilter, setActiveFilter] = useState('All');
   const [activeType, setActiveType] = useState<string | null>(null);
   const [showTypeSheet, setShowTypeSheet] = useState(false);
+  const [showJoinSheet, setShowJoinSheet] = useState(false);
+  const [joinCodeInput, setJoinCodeInput] = useState('');
+  const [includePastExpenses, setIncludePastExpenses] = useState(false);
+  const [joiningByCode, setJoiningByCode] = useState(false);
   const [allUsersMap, setAllUsersMap] = useState<Map<string, UserProfile>>(new Map());
 
   const [ownedExpanded, setOwnedExpanded] = useState(true);
@@ -135,6 +146,37 @@ export default function GroupsScreen() {
 
   const topPadding = Math.max(insets.top, Platform.OS === 'android' ? (RNStatusBar.currentHeight || 24) : 20) + Spacing.xs;
 
+  const handleJoinByCode = async () => {
+    const extracted = extractInviteCodeFromInput(joinCodeInput);
+    if (!extracted || extracted.length < 6) {
+      dialog.showWarning('Invalid Code', 'Please enter a valid 6-character invite code or paste the invite link.');
+      return;
+    }
+
+    setJoiningByCode(true);
+    try {
+      const result = await joinGroupByInviteCode(extracted, includePastExpenses);
+      setShowJoinSheet(false);
+      setJoinCodeInput('');
+      setIncludePastExpenses(false);
+      triggerSuccessHaptic();
+      refreshGroups();
+      if (result.alreadyMember) {
+        dialog.showAlert('Already a Member', `You are already part of "${result.groupName}".`);
+      } else {
+        dialog.showSuccess('Joined Group!', `You joined "${result.groupName}".`);
+      }
+      navigation.navigate('GroupDetail', {
+        groupId: result.groupId,
+        groupName: result.groupName,
+      });
+    } catch (err: any) {
+      dialog.showError('Could Not Join', err?.message || 'Failed to join group with that code.');
+    } finally {
+      setJoiningByCode(false);
+    }
+  };
+
   const renderGroupCard = React.useCallback((item: any, isOwner: boolean) => {
     const myShare = groupBalances[item.groupId] || 0;
     let balanceLabel: 'owed' | 'owe' | 'settled' = 'settled';
@@ -189,7 +231,17 @@ export default function GroupsScreen() {
       <RNStatusBar backgroundColor={colors.background} barStyle={isDark ? "light-content" : "dark-content"} translucent />
 
       <View style={[styles.header, { paddingTop: topPadding }]}>
-        <Text style={[styles.title, { color: colors.onSurface }]}>Groups</Text>
+        <View style={styles.headerTitleRow}>
+          <Text style={[styles.title, { color: colors.onSurface }]}>Groups</Text>
+          <TouchableOpacity
+            style={[styles.joinCodePill, { backgroundColor: colors.primaryContainer, borderColor: colors.primary + '40' }]}
+            onPress={() => setShowJoinSheet(true)}
+            activeOpacity={0.8}
+          >
+            <MaterialIcons name="link" size={16} color={colors.primary} />
+            <Text style={[styles.joinCodePillText, { color: colors.primary }]}>Join Code</Text>
+          </TouchableOpacity>
+        </View>
 
         <View style={styles.searchRow}>
           <View style={{ flex: 1 }}>
@@ -391,6 +443,64 @@ export default function GroupsScreen() {
           ))}
         </View>
       </M3BottomSheet>
+
+      <M3BottomSheet
+        visible={showJoinSheet}
+        onDismiss={() => setShowJoinSheet(false)}
+        title="Join Group by Code or Link"
+      >
+        <View style={styles.joinSheetContent}>
+          <Text style={[styles.joinSheetHint, { color: colors.onSurfaceVariant }]}>
+            Paste a 6-character code (e.g. M9K4PQ) or the full WhatsApp invite message.
+          </Text>
+          <TextInput
+            style={[
+              styles.joinCodeInput,
+              {
+                color: colors.onSurface,
+                borderColor: colors.outlineVariant,
+                backgroundColor: colors.surfaceContainerLow,
+              },
+            ]}
+            value={joinCodeInput}
+            onChangeText={setJoinCodeInput}
+            placeholder="Enter code or paste WhatsApp link"
+            placeholderTextColor={colors.outline}
+            autoCapitalize="characters"
+            autoCorrect={false}
+          />
+          <View style={[styles.joinPrefRow, { borderColor: colors.divider }]}>
+            <View style={{ flex: 1, paddingRight: 10 }}>
+              <Text style={[styles.joinPrefTitle, { color: colors.onSurface }]}>Include past expenses?</Text>
+              <Text style={[styles.joinPrefSub, { color: colors.onSurfaceVariant }]}>
+                Turn on only if you should share bills added before joining
+              </Text>
+            </View>
+            <Switch
+              value={includePastExpenses}
+              onValueChange={setIncludePastExpenses}
+              trackColor={{ false: colors.outlineVariant, true: colors.primary }}
+              thumbColor="#FFFFFF"
+            />
+          </View>
+          <TouchableOpacity
+            style={[
+              styles.joinSubmitBtn,
+              { backgroundColor: colors.primary },
+              (joiningByCode || !joinCodeInput.trim()) && { opacity: 0.6 },
+            ]}
+            onPress={handleJoinByCode}
+            disabled={joiningByCode || !joinCodeInput.trim()}
+            activeOpacity={0.85}
+          >
+            {joiningByCode ? (
+              <ActivityIndicator size="small" color={colors.onPrimary} />
+            ) : (
+              <Text style={[styles.joinSubmitText, { color: colors.onPrimary }]}>Join Group</Text>
+            )}
+          </TouchableOpacity>
+        </View>
+      </M3BottomSheet>
     </View>
   );
 }
@@ -492,5 +602,64 @@ const styles = StyleSheet.create({
     ...Typography.bodyLg,
     flex: 1,
     fontWeight: '500',
+  },
+  headerTitleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+  },
+  joinCodePill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    borderRadius: BorderRadius.full,
+    borderWidth: 1,
+  },
+  joinCodePillText: {
+    ...Typography.labelMd,
+    fontWeight: '700',
+  },
+  joinSheetContent: {
+    gap: 14,
+    paddingBottom: 20,
+  },
+  joinSheetHint: {
+    ...Typography.bodySm,
+  },
+  joinCodeInput: {
+    borderWidth: 1,
+    borderRadius: BorderRadius.md,
+    paddingHorizontal: Spacing.md,
+    paddingVertical: 12,
+    ...Typography.bodyLg,
+    fontWeight: '600',
+  },
+  joinPrefRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingVertical: 6,
+  },
+  joinPrefTitle: {
+    ...Typography.titleSm,
+    fontWeight: '600',
+  },
+  joinPrefSub: {
+    ...Typography.bodySm,
+    fontSize: 12,
+    marginTop: 2,
+  },
+  joinSubmitBtn: {
+    height: 48,
+    borderRadius: BorderRadius.lg,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginTop: 4,
+  },
+  joinSubmitText: {
+    ...Typography.titleSm,
+    fontWeight: '700',
   },
 });
