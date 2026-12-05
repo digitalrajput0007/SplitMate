@@ -13,7 +13,7 @@ import {
   Platform,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { MaterialIcons } from '@expo/vector-icons';
+import MaterialIcons from '@expo/vector-icons/MaterialIcons';
 import { Spacing, BorderRadius, Typography, Shadows } from '../theme';
 import { useTheme } from '../context/ThemeContext';
 import { useDialog } from '../context/DialogContext';
@@ -25,6 +25,7 @@ import {
   subscribeToUserProfile,
   findUserByPhone,
   getOrCreateDirectSplitGroup,
+  acceptGroupInvitation,
   UserProfile,
 } from '../services/firestoreService';
 import { triggerLightHaptic } from '../utils/haptics';
@@ -146,10 +147,49 @@ export default function ContactsScreen() {
     triggerLightHaptic();
     setStartingDirectSplit(true);
     try {
-      const resolvedName = platformProfiles[contact.uid]?.name || contact.name;
-      const { groupId, groupName } = await getOrCreateDirectSplitGroup(contact.uid, resolvedName);
+      const resolvedName = platformProfiles[contact.uid]?.name || contact.name || 'this friend';
+      const result = await getOrCreateDirectSplitGroup(contact.uid, resolvedName);
+      if (result.incomingInvitationId) {
+        dialog.showConfirm(
+          'Pending 1-on-1 Invite',
+          `${resolvedName} already invited you to split 1-on-1 in "${result.groupName}". Accept the invitation and start adding expenses?`,
+          async () => {
+            try {
+              await acceptGroupInvitation(result.incomingInvitationId!, result.groupId);
+              setSelectedContactForDetail(null);
+              navigation.navigate('AddExpense', {
+                groupId: result.groupId,
+                groupName: result.groupName,
+              });
+            } catch (err: any) {
+              dialog.showError('Error', err?.message || 'Could not accept 1-on-1 invitation.');
+            }
+          },
+          { confirmText: 'Accept & Split', cancelText: 'Later' }
+        );
+        return;
+      }
+
+      if (result.invitationPending) {
+        dialog.showConfirm(
+          result.createdNew ? '1-on-1 Invite Sent' : 'Waiting for Acceptance',
+          result.createdNew
+            ? `A 1-on-1 split invitation has been sent to ${resolvedName}. Once they accept, both of you can add and split expenses together.`
+            : `${resolvedName} hasn't accepted your 1-on-1 split invitation yet. They must accept before adding split expenses.`,
+          () => {
+            setSelectedContactForDetail(null);
+            navigation.navigate('GroupDetail', {
+              groupId: result.groupId,
+              groupName: result.groupName,
+            });
+          },
+          { confirmText: 'Open Group', cancelText: 'OK' }
+        );
+        return;
+      }
+
       setSelectedContactForDetail(null);
-      navigation.navigate('AddExpense', { groupId, groupName });
+      navigation.navigate('AddExpense', { groupId: result.groupId, groupName: result.groupName });
     } catch (e: any) {
       dialog.showError('Error', e?.message || 'Could not start 1-on-1 split.');
     } finally {

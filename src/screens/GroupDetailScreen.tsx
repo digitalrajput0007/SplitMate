@@ -12,7 +12,8 @@ import {
 } from 'react-native';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { NativeStackScreenProps } from '@react-navigation/native-stack';
-import { MaterialIcons, Ionicons } from '@expo/vector-icons';
+import MaterialIcons from '@expo/vector-icons/MaterialIcons';
+import Ionicons from '@expo/vector-icons/Ionicons';
 import { RootStackParamList } from '../navigation/types';
 import { Spacing, BorderRadius, Typography, Shadows } from '../theme';
 import DownloadReportModal from '../components/DownloadReportModal';
@@ -54,7 +55,7 @@ export default function GroupDetailScreen({ navigation, route }: Props) {
   const dialog = useDialog();
   const insets = useSafeAreaInsets();
 
-  const groupId = route.params?.groupId || 'goa_trip';
+  const groupId = route.params?.groupId || '';
 
   const [group, setGroup] = useState<GroupData | null>(null);
   const [expenses, setExpenses] = useState<ExpenseData[]>([]);
@@ -103,6 +104,10 @@ export default function GroupDetailScreen({ navigation, route }: Props) {
 
   // Real-time subscriptions
   useEffect(() => {
+    if (!groupId) {
+      setLoading(false);
+      return;
+    }
     const unsubGroup = subscribeToGroupDetail(groupId, (data) => {
       if (data) {
         setGroup(data);
@@ -799,13 +804,20 @@ export default function GroupDetailScreen({ navigation, route }: Props) {
                   borderColor: colors.primary,
                 },
               ]}
-              onPress={() =>
+              onPress={() => {
+                if (group?.isDirectSplit && activeMembers.length < 2) {
+                  dialog.showWarning(
+                    'Waiting for Acceptance',
+                    'Your friend needs to accept the 1-on-1 split invitation before you can add split expenses.'
+                  );
+                  return;
+                }
                 navigation.navigate('AddExpense', {
                   groupId,
                   groupName,
                   initialBillingMonth: selectedMonth === 'ALL' ? undefined : selectedMonth,
-                })
-              }
+                });
+              }}
               activeOpacity={0.85}
               accessibilityRole="button"
               accessibilityLabel="Add Expense"
@@ -1016,6 +1028,11 @@ export default function GroupDetailScreen({ navigation, route }: Props) {
                   setSelectedCategoryFilter('All');
                 } else if (selectedMemberId && selectedMemberId !== 'all') {
                   setSelectedMemberId('all');
+                } else if (group?.isDirectSplit && activeMembers.length < 2) {
+                  dialog.showWarning(
+                    'Waiting for Acceptance',
+                    'Your friend needs to accept the 1-on-1 split invitation before you can add split expenses.'
+                  );
                 } else {
                   navigation.navigate('AddExpense', {
                     groupId,

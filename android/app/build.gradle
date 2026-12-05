@@ -93,8 +93,8 @@ android {
         applicationId 'com.splitmate.newapp'
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 35
-        versionName "1.0.35"
+        versionCode 37
+        versionName "1.0.37"
     }
     signingConfigs {
         debug {
@@ -129,6 +129,7 @@ android {
         release {
             signingConfig signingConfigs.release
             minifyEnabled enableProguardInReleaseBuilds
+            shrinkResources enableProguardInReleaseBuilds
             proguardFiles getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro"
         }
     }

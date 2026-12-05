@@ -16,7 +16,8 @@ import {
   orderBy,
   runTransaction,
   writeBatch,
-  arrayUnion
+  arrayUnion,
+  increment
 } from 'firebase/firestore';
 import { getCurrencyConfig, formatCurrency } from './currencyService';
 export { formatCurrency };
@@ -293,6 +294,9 @@ export interface UserProfile {
     theme?: string;
     language?: string;
   };
+  customCategories?: string[];
+  customGroupTypes?: string[];
+  categoryUsage?: Record<string, number>;
   groupsSummary?: UserGroupSummary[];
   createdAt?: any;
 }
@@ -312,7 +316,7 @@ export interface GroupInvitation {
   invitationId?: string;
   groupId: string;
   groupName: string;
-  groupType?: 'Trip' | 'Family' | 'Couple' | 'Flatmate' | 'Home' | 'Other';
+  groupType?: string;
   groupPhotoUrl?: string;
   groupPhotoThumbnailUrl?: string;
   fromUserId?: string;
@@ -328,7 +332,7 @@ export interface GroupData {
   groupId: string;
   name: string;
   category?: 'Travel' | 'Food' | 'Rent' | 'Event' | 'Utilities' | 'Other';
-  groupType?: 'Trip' | 'Family' | 'Couple' | 'Flatmate' | 'Home' | 'Other';
+  groupType?: string;
   enableDates?: boolean;
   startDate?: string;
   endDate?: string;
@@ -890,6 +894,78 @@ export const updateUserPreferencesInFirestore = async (
   }
 };
 
+export const saveUserCustomCategoriesInFirestore = async (
+  uid: string,
+  customCategories: string[]
+) => {
+  try {
+    const userRef = doc(db, 'users', uid);
+    await setDoc(
+      userRef,
+      { customCategories, updatedAt: serverTimestamp() },
+      { merge: true }
+    );
+  } catch (error) {
+    console.error('Error saving custom categories:', error);
+    throw error;
+  }
+};
+
+export const saveUserCustomGroupTypesInFirestore = async (
+  uid: string,
+  customGroupTypes: string[]
+) => {
+  try {
+    const userRef = doc(db, 'users', uid);
+    await setDoc(
+      userRef,
+      { customGroupTypes, updatedAt: serverTimestamp() },
+      { merge: true }
+    );
+  } catch (error) {
+    console.error('Error saving custom group types:', error);
+    throw error;
+  }
+};
+
+export const CATEGORY_USAGE_STORAGE_PREFIX = '@splitmate_category_usage_';
+
+export function getCategoryUsageKey(category: string = ''): string {
+  const stripped = category
+    .replace(/^[\p{Emoji_Presentation}\p{Extended_Pictographic}\uFE0F\u200D]+\s*/u, '')
+    .trim()
+    .toLowerCase();
+  const base = stripped || category.trim().toLowerCase() || 'other';
+  return base.replace(/[.\[\]~*/]/g, '_');
+}
+
+export const incrementCategoryUsageInFirestore = async (
+  uid: string,
+  category: string
+): Promise<void> => {
+  if (!uid || !category) return;
+  const key = getCategoryUsageKey(category);
+
+  try {
+    const storageKey = CATEGORY_USAGE_STORAGE_PREFIX + uid;
+    const raw = await AsyncStorage.getItem(storageKey);
+    const parsed: Record<string, number> = raw ? JSON.parse(raw) : {};
+    parsed[key] = (Number(parsed[key]) || 0) + 1;
+    await AsyncStorage.setItem(storageKey, JSON.stringify(parsed));
+  } catch {}
+
+  try {
+    const userRef = doc(db, 'users', uid);
+    await setDoc(
+      userRef,
+      { categoryUsage: { [key]: increment(1) }, updatedAt: serverTimestamp() },
+      { merge: true }
+    );
+  } catch (error) {
+    console.warn('Could not increment category usage:', error);
+  }
+};
+
 // -------------------------------------------------------------
 // GROUPS COLLECTION
 // -------------------------------------------------------------
@@ -897,7 +973,7 @@ export const createGroupInFirestore = async (
   name: string,
   memberIds: string[],
   extraDetails?: {
-    groupType?: 'Trip' | 'Family' | 'Couple' | 'Flatmate' | 'Other';
+    groupType?: string;
     photoUrl?: string;
     photoThumbnailUrl?: string;
     photoMetadata?: any;
@@ -1139,7 +1215,13 @@ export const joinGroupByInviteCode = async (
 export const getOrCreateDirectSplitGroup = async (
   friendUid: string,
   friendName?: string
-): Promise<{ groupId: string; groupName: string }> => {
+): Promise<{
+  groupId: string;
+  groupName: string;
+  invitationPending: boolean;
+  createdNew: boolean;
+  incomingInvitationId?: string;
+}> => {
   const currentUser = auth.currentUser;
   if (!currentUser) throw new Error('User not authenticated');
   if (!friendUid || friendUid === currentUser.uid) {
@@ -1147,6 +1229,14 @@ export const getOrCreateDirectSplitGroup = async (
   }
 
   const directPairKey = [currentUser.uid, friendUid].sort().join('_');
+
+  let myName = currentUser.displayName?.trim() || '';
+  if (!myName) {
+    try {
+      const mySnap = await getDoc(doc(db, 'users', currentUser.uid));
+      if (mySnap.exists()) myName = (mySnap.data() as UserProfile).name || '';
+    } catch {}
+  }
 
   const groupsQuery = query(
     collection(db, 'groups'),
@@ -1163,19 +1253,72 @@ export const getOrCreateDirectSplitGroup = async (
     );
 
   if (existingDoc) {
+    if ((existingDoc.memberIds || []).includes(friendUid)) {
+      return {
+        groupId: existingDoc.groupId,
+        groupName: existingDoc.name,
+        invitationPending: false,
+        createdNew: false,
+      };
+    }
+
+    // Check existing invitations on this 1-on-1 group for friendUid
+    const existingInvSnap = await getDocs(
+      query(
+        collection(db, 'groupInvitations'),
+        where('groupId', '==', existingDoc.groupId),
+        where('toUserId', '==', friendUid)
+      )
+    );
+    const hasPendingInv = existingInvSnap.docs.some((d) => d.data()?.status === 'pending');
+
+    if (hasPendingInv) {
+      return {
+        groupId: existingDoc.groupId,
+        groupName: existingDoc.name,
+        invitationPending: true,
+        createdNew: false,
+      };
+    }
+
+    // Previously declined or missing invitation -> send a fresh pending invitation
+    await reinviteUserToGroupInFirestore(existingDoc.groupId, friendUid);
     return {
       groupId: existingDoc.groupId,
       groupName: existingDoc.name,
+      invitationPending: true,
+      createdNew: true,
     };
   }
 
-  // Fetch friendly display names for both participants
-  let myName = currentUser.displayName?.trim() || '';
-  if (!myName) {
-    try {
-      const mySnap = await getDoc(doc(db, 'users', currentUser.uid));
-      if (mySnap.exists()) myName = (mySnap.data() as UserProfile).name || '';
-    } catch {}
+  // Check if the friend already invited currentUser to a 1-on-1 group
+  try {
+    const incomingInvSnap = await getDocs(
+      query(
+        collection(db, 'groupInvitations'),
+        where('toUserId', '==', currentUser.uid),
+        where('fromUserId', '==', friendUid),
+        where('status', '==', 'pending')
+      )
+    );
+    for (const invDoc of incomingInvSnap.docs) {
+      const invData = invDoc.data() as GroupInvitation;
+      if (!invData.groupId) continue;
+      const gSnap = await getDoc(doc(db, 'groups', invData.groupId));
+      if (!gSnap.exists()) continue;
+      const gData = gSnap.data() as GroupData;
+      if (!gData.isArchived && (gData.directPairKey === directPairKey || gData.isDirectSplit)) {
+        return {
+          groupId: invData.groupId,
+          groupName: gData.name || invData.groupName || '1-on-1 Split',
+          invitationPending: true,
+          createdNew: false,
+          incomingInvitationId: invDoc.id,
+        };
+      }
+    }
+  } catch (e) {
+    console.warn('[Firestore] Non-critical check for incoming 1-on-1 invitation failed:', e);
   }
 
   let resolvedFriendName = friendName?.trim() || '';
@@ -1198,14 +1341,13 @@ export const getOrCreateDirectSplitGroup = async (
     groupType: 'Other',
     isDirectSplit: true,
     directPairKey,
-    memberIds: [currentUser.uid, friendUid],
+    // Only creator is an active member at creation time. The friend joins after accepting the invite.
+    memberIds: [currentUser.uid],
     membersJoinedAt: {
       [currentUser.uid]: now,
-      [friendUid]: now,
     },
     memberExistingExpensesPreference: {
-      [currentUser.uid]: true,
-      [friendUid]: true,
+      [currentUser.uid]: false,
     },
     createdBy: currentUser.uid,
     createdAt: serverTimestamp(),
@@ -1213,14 +1355,31 @@ export const getOrCreateDirectSplitGroup = async (
 
   await setDoc(groupRef, groupData);
 
+  // Create a pending group invitation so friendUid must explicitly accept before joining
+  const invRef = doc(collection(db, 'groupInvitations'));
+  await setDoc(invRef, {
+    invitationId: invRef.id,
+    groupId: groupRef.id,
+    groupName: directGroupName,
+    groupType: 'Other',
+    groupPhotoUrl: '',
+    groupPhotoThumbnailUrl: '',
+    fromUserId: currentUser.uid,
+    toUserId: friendUid,
+    invitedByName: myName || 'Friend',
+    includeExistingExpenses: false,
+    status: 'pending',
+    createdAt: serverTimestamp(),
+  });
+
   // Notify friend asynchronously
   (async () => {
     try {
       await NotificationService.notifyUser(friendUid, {
         type: 'GROUP_INVITE',
-        title: '1-on-1 Split Ready',
-        message: `${myName || 'Someone'} started a 1-on-1 expense split with you.`,
-        data: { groupId: groupRef.id, groupName: directGroupName },
+        title: '1-on-1 Split Invitation',
+        message: `${myName || 'Someone'} invited you to split expenses 1-on-1 (${directGroupName}).`,
+        data: { groupId: groupRef.id, groupName: directGroupName, invitationId: invRef.id },
       });
     } catch {}
   })();
@@ -1228,6 +1387,8 @@ export const getOrCreateDirectSplitGroup = async (
   return {
     groupId: groupRef.id,
     groupName: directGroupName,
+    invitationPending: true,
+    createdNew: true,
   };
 };
 
@@ -1323,7 +1484,7 @@ export const reinviteUserToGroupInFirestore = async (groupId: string, invitedUid
       fromUserId: currentUser.uid,
       toUserId: invitedUid,
       invitedByName: currentUser.displayName || 'Group Admin',
-      includeExistingExpenses: true,
+      includeExistingExpenses: !groupData.isDirectSplit,
       status: 'pending',
       createdAt: serverTimestamp(),
     });
@@ -2269,6 +2430,76 @@ export const processDueRecurringExpenses = async (): Promise<void> => {
   } catch (err) {
     console.error('[Recurring] Error in processDueRecurringExpenses:', err);
   }
+};
+
+export const subscribeToRecurringExpenses = (
+  groupIds: string[],
+  callback: (items: RecurringExpenseData[]) => void
+): (() => void) => {
+  const uniqueIds = Array.from(new Set(groupIds.filter(Boolean)));
+  if (uniqueIds.length === 0) {
+    callback([]);
+    return () => {};
+  }
+
+  const chunks: string[][] = [];
+  for (let i = 0; i < uniqueIds.length; i += 30) {
+    chunks.push(uniqueIds.slice(i, i + 30));
+  }
+
+  const chunkResults = new Map<number, RecurringExpenseData[]>();
+  const unsubs: (() => void)[] = [];
+
+  const emitCombined = () => {
+    const merged = Array.from(chunkResults.values()).flat();
+    merged.sort((a, b) => {
+      if (a.active !== b.active) return a.active ? -1 : 1;
+      const aTime = a.createdAt?.seconds || 0;
+      const bTime = b.createdAt?.seconds || 0;
+      return bTime - aTime;
+    });
+    callback(merged);
+  };
+
+  chunks.forEach((chunk, idx) => {
+    const q = query(collection(db, 'recurringExpenses'), where('groupId', 'in', chunk));
+    const unsub = onSnapshot(
+      q,
+      (snapshot) => {
+        const list: RecurringExpenseData[] = snapshot.docs.map((d) => ({
+          ...(d.data() as RecurringExpenseData),
+          recurringExpenseId: d.id,
+        }));
+        chunkResults.set(idx, list);
+        emitCombined();
+      },
+      (err) => {
+        console.error('[Recurring] Listener error:', err);
+        callback([]);
+      }
+    );
+    unsubs.push(unsub);
+  });
+
+  return () => {
+    unsubs.forEach((u) => u());
+  };
+};
+
+export const updateRecurringExpenseInFirestore = async (
+  recurringExpenseId: string,
+  updates: Partial<Pick<RecurringExpenseData, 'title' | 'amount' | 'frequency' | 'active' | 'notes' | 'endDate' | 'nextRun'>>
+): Promise<void> => {
+  if (!auth.currentUser) throw new Error('Unauthenticated');
+  await updateDoc(
+    doc(db, 'recurringExpenses', recurringExpenseId),
+    sanitizeData({ ...updates, updatedAt: serverTimestamp() })
+  );
+};
+
+export const deleteRecurringExpenseInFirestore = async (recurringExpenseId: string): Promise<void> => {
+  if (!auth.currentUser) throw new Error('Unauthenticated');
+  await deleteDoc(doc(db, 'recurringExpenses', recurringExpenseId));
 };
 
 export const updateExpenseInFirestore = async (expenseId: string, data: Partial<ExpenseData>) => {
@@ -3412,6 +3643,11 @@ export const sendPaymentReminder = async (
       }
     });
 
+    await AsyncStorage.setItem(
+      `@splitmate_reminder_${currentUser.uid}_${recipientUid}_${groupId || 'all'}`,
+      String(Date.now())
+    ).catch(() => {});
+
     return true;
   } catch (error) {
     console.error('Error sending payment reminder:', error);
@@ -3419,9 +3655,22 @@ export const sendPaymentReminder = async (
   }
 };
 
+const REMINDER_COOLDOWN_MS = 24 * 60 * 60 * 1000; // 24 hours in production
+
 export const canSendReminder = async (recipientUid: string, groupId: string) => {
-  // Cooldown removed for testing
-  return true;
+  if (__DEV__) return true;
+  const senderUid = auth.currentUser?.uid;
+  if (!senderUid || !recipientUid) return true;
+  try {
+    const raw = await AsyncStorage.getItem(
+      `@splitmate_reminder_${senderUid}_${recipientUid}_${groupId || 'all'}`
+    );
+    if (!raw) return true;
+    const lastSent = parseInt(raw, 10) || 0;
+    return Date.now() - lastSent >= REMINDER_COOLDOWN_MS;
+  } catch {
+    return true;
+  }
 };
 
 export const subscribeToNotifications = (

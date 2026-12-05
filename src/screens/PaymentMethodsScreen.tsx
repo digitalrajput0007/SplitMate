@@ -12,7 +12,7 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { NativeStackScreenProps } from '@react-navigation/native-stack';
-import { MaterialIcons } from '@expo/vector-icons';
+import MaterialIcons from '@expo/vector-icons/MaterialIcons';
 import { RootStackParamList } from '../navigation/types';
 import { Spacing, BorderRadius, Typography, Shadows } from '../constants/theme';
 import { useTheme } from '../context/ThemeContext';
@@ -69,11 +69,11 @@ export default function PaymentMethodsScreen({ navigation }: Props) {
   }, [currentUser]);
 
   const validateUPI = (handle: string) => {
-    return handle.includes('@') && handle.trim().length >= 3;
+    return /^[a-zA-Z0-9._-]{2,}@[a-zA-Z]{2,}$/.test(handle.trim());
   };
 
-  const handleSaveToCloud = async (updatedMethods: PaymentMethod[]) => {
-    if (!currentUser?.uid) return;
+  const handleSaveToCloud = async (updatedMethods: PaymentMethod[]): Promise<boolean> => {
+    if (!currentUser?.uid) return false;
 
     setSaving(true);
     try {
@@ -87,17 +87,20 @@ export default function PaymentMethodsScreen({ navigation }: Props) {
       });
 
       setMethods(updatedMethods);
+      return true;
     } catch (e: any) {
       dialog.showError('Save Failed', e.message || 'Could not sync with server.');
+      return false;
     } finally {
       setSaving(false);
     }
   };
 
-  const handleAddOrUpdate = () => {
+  const handleAddOrUpdate = async () => {
     const trimmedHandle = newHandle.trim();
+    const trimmedLabel = newLabel.trim();
     if (!validateUPI(trimmedHandle)) {
-      dialog.showWarning('Invalid UPI ID', 'Please enter a valid UPI ID (e.g. name@bank).');
+      dialog.showWarning('Invalid UPI ID', 'Please enter a valid UPI ID (e.g. name@okaxis or 9876543210@ybl).');
       return;
     }
 
@@ -105,24 +108,26 @@ export default function PaymentMethodsScreen({ navigation }: Props) {
 
     if (editingId) {
       updatedList = methods.map(m =>
-        m.id === editingId ? { ...m, handle: trimmedHandle, label: newLabel || 'UPI ID' } : m
+        m.id === editingId ? { ...m, handle: trimmedHandle, label: trimmedLabel || 'UPI ID' } : m
       );
     } else {
       const newMethod: PaymentMethod = {
         id: Date.now().toString(),
         handle: trimmedHandle,
         type: 'UPI',
-        label: newLabel || 'UPI ID',
+        label: trimmedLabel || 'UPI ID',
         isDefault: methods.length === 0
       };
       updatedList = [...methods, newMethod];
     }
 
-    handleSaveToCloud(updatedList);
-    setModalVisible(false);
-    setNewHandle('');
-    setNewLabel('');
-    setEditingId(null);
+    const saved = await handleSaveToCloud(updatedList);
+    if (saved) {
+      setModalVisible(false);
+      setNewHandle('');
+      setNewLabel('');
+      setEditingId(null);
+    }
   };
 
   const handleDelete = (id: string) => {

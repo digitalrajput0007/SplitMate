@@ -27,11 +27,17 @@ export function generateOTPEmailHTML(options: { mode: 'signup' | 'reset' | strin
   const isSignup = options.mode === 'signup';
 
   const subject = isSignup
-    ? "Your SplitMate verification code"
-    : "Your SplitMate password reset code";
+    ? `${options.otp} is your SplitMate verification code`
+    : `${options.otp} is your SplitMate password reset code`;
+
+  const preheader = isSignup
+    ? `Enter ${options.otp} to verify your email address. Valid for 10 minutes.`
+    : `Enter ${options.otp} to reset your SplitMate password. Valid for 10 minutes.`;
+
+  const badgeLabel = isSignup ? "EMAIL VERIFICATION" : "PASSWORD RESET";
 
   const heading = isSignup
-    ? "Verify your email"
+    ? "Verify your email address"
     : "Reset your password";
 
   const bodyLine1 = isSignup
@@ -39,20 +45,42 @@ export function generateOTPEmailHTML(options: { mode: 'signup' | 'reset' | strin
     : "We received a request to reset your SplitMate account password.";
 
   const bodyLine2 = isSignup
-    ? "Use the verification code below to complete your account setup."
-    : "Use the verification code below to continue.";
+    ? "Enter the 6-digit verification code below in the app to finish creating your account."
+    : "Enter the 6-digit security code below in the app to set a new password.";
 
   const additionalMessage = isSignup
-    ? "If you didn't request this code, you can safely ignore this email."
-    : "If you didn't request a password reset, you can safely ignore this email. Your password will remain unchanged.";
+    ? "Didn't try to create a SplitMate account? You can safely ignore this email—no account will be created without entering this code."
+    : "Didn't request a password reset? You can safely ignore this email. Your password will remain unchanged.";
 
-  const textContent = `${heading}\n\n${bodyLine1}\n${bodyLine2}\n\nOTP: ${options.otp}\n\nThis code expires in 10 minutes.\nNever share this code with anyone.\n\n${additionalMessage}\n\nSplitMate - Simple expense sharing for everyone.\nPrivacy: https://www.fyndralabs.com/products/splitmate/privacy\nTerms: https://www.fyndralabs.com/products/splitmate/terms\nHelp & FAQ: https://www.fyndralabs.com/products/splitmate/terms#faq\n\n© 2026 SplitMate • Fyndra Labs`;
+  const year = new Date().getFullYear();
+
+  const textContent = [
+    `${heading}`,
+    ``,
+    `${bodyLine1}`,
+    `${bodyLine2}`,
+    ``,
+    `Your verification code: ${options.otp}`,
+    `Expires in: 10 minutes`,
+    `Security tip: Never share this code with anyone. SplitMate will never call or message you asking for it.`,
+    ``,
+    `${additionalMessage}`,
+    ``,
+    `Need help? Contact us at support@fyndralabs.com`,
+    `Website: https://www.fyndralabs.com/products/splitmate`,
+    `Privacy Policy: https://www.fyndralabs.com/products/splitmate/privacy`,
+    `Terms of Service: https://www.fyndralabs.com/products/splitmate/terms`,
+    `FAQ: https://www.fyndralabs.com/products/splitmate#faq`,
+    ``,
+    `© ${year} SplitMate by Fyndra Labs`,
+  ].join("\n");
 
   const htmlContent = `<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="color-scheme" content="light">
   <title>${subject}</title>
   <!--[if mso]>
   <noscript>
@@ -64,100 +92,122 @@ export function generateOTPEmailHTML(options: { mode: 'signup' | 'reset' | strin
   </noscript>
   <![endif]-->
 </head>
-<body style="margin: 0; padding: 0; background-color: #F8FAFC; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; -webkit-font-smoothing: antialiased; word-spacing: normal;">
-  <div style="background-color: #F8FAFC; width: 100%; padding: 40px 0;">
-    <!--[if mso]>
-    <table align="center" border="0" cellpadding="0" cellspacing="0" width="560">
-    <tr>
-    <td>
-    <![endif]-->
-    <table align="center" border="0" cellpadding="0" cellspacing="0" width="100%" style="max-width: 560px; margin: 0 auto; background-color: #FFFFFF; border-radius: 16px; border: 1px solid #E2E8F0; overflow: hidden; box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.05), 0 2px 4px -1px rgba(0, 0, 0, 0.03);">
-      
-      <!-- HEADER -->
-      <tr>
-        <td align="center" style="padding: 36px 36px 20px 36px; text-align: center;">
-          <img
-            src="https://ik.imagekit.io/splitmateapp/notification_large.png"
-            alt="SplitMate"
-            width="64"
-            height="64"
-            style="
-              display:block;
-              margin: 0 auto;
-              width:64px !important;
-              height:64px !important;
-              max-width:64px !important;
-              max-height:64px !important;
-              min-width:64px !important;
-              min-height:64px !important;
-              object-fit:contain;
-              border:0;
-              outline:none;
-              text-decoration:none;
-            "
-          />
-        </td>
-      </tr>
-
-      <!-- BODY CONTENT -->
-      <tr>
-        <td style="padding: 0 36px 36px 36px;">
-          <h1 style="margin: 0 0 16px 0; font-size: 24px; font-weight: 700; color: #0F172A; letter-spacing: -0.5px;">${heading}</h1>
-          
-          <p style="margin: 0 0 8px 0; font-size: 15px; line-height: 24px; color: #334155; font-weight: 500;">
-            ${bodyLine1}
-          </p>
-          <p style="margin: 0 0 28px 0; font-size: 15px; line-height: 24px; color: #475569;">
-            ${bodyLine2}
-          </p>
-
-          <!-- OTP CONTAINER -->
-          <table border="0" cellpadding="0" cellspacing="0" width="100%" style="background-color: #EFF6FF; border: 1px solid #BFDBFE; border-radius: 12px; margin-bottom: 24px;">
-            <tr>
-              <td style="padding: 24px; text-align: center;">
-                <div style="font-family: 'SF Mono', Consolas, 'Liberation Mono', Menlo, Courier, monospace; font-size: 38px; font-weight: 800; letter-spacing: 10px; color: #1E40AF; margin: 0; padding-left: 10px;">${options.otp}</div>
-              </td>
-            </tr>
-          </table>
-
-          <p style="margin: 0 0 16px 0; font-size: 14px; color: #475569; font-weight: 600; text-align: center;">
-            This code expires in 10 minutes.
-          </p>
-
-          <div style="background-color: #FEF2F2; border-radius: 8px; padding: 12px 16px; margin-bottom: 24px; text-align: center;">
-            <p style="margin: 0; font-size: 13px; color: #991B1B; font-weight: 600;">
-              🔒 Never share this code with anyone.
-            </p>
-          </div>
-
-          <p style="margin: 0; font-size: 13px; line-height: 20px; color: #64748B; border-top: 1px solid #F1F5F9; padding-top: 20px;">
-            ${additionalMessage}
-          </p>
-        </td>
-      </tr>
-
-      <!-- FOOTER -->
-      <tr>
-        <td style="padding: 24px 36px; background-color: #F8FAFC; border-top: 1px solid #E2E8F0; text-align: center;">
-          <p style="margin: 0 0 4px 0; font-size: 14px; font-weight: 700; color: #334155;">SplitMate</p>
-          <p style="margin: 0 0 14px 0; font-size: 13px; color: #64748B;">Simple expense sharing for everyone.</p>
-          
-          <p style="margin: 0 0 14px 0; font-size: 12px; color: #64748B;">
-            <a href="https://www.fyndralabs.com/products/splitmate/privacy" style="color: #0284C7; text-decoration: none; font-weight: 500;">Privacy Policy</a> &nbsp;•&nbsp; 
-            <a href="https://www.fyndralabs.com/products/splitmate/terms" style="color: #0284C7; text-decoration: none; font-weight: 500;">Terms</a> &nbsp;•&nbsp; 
-            <a href="https://www.fyndralabs.com/products/splitmate/terms#faq" style="color: #0284C7; text-decoration: none; font-weight: 500;">Help & FAQ</a>
-          </p>
-
-          <p style="margin: 0; font-size: 12px; color: #94A3B8;">© 2026 SplitMate • Fyndra Labs</p>
-        </td>
-      </tr>
-    </table>
-    <!--[if mso]>
-    </td>
-    </tr>
-    </table>
-    <![endif]-->
+<body style="margin: 0; padding: 0; background-color: #F1F5F9; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; -webkit-font-smoothing: antialiased;">
+  <!-- Hidden Inbox Preheader -->
+  <div style="display: none; max-height: 0; overflow: hidden; opacity: 0; mso-hide: all;">
+    ${preheader}&nbsp;&zwnj;&nbsp;&zwnj;&nbsp;&zwnj;&nbsp;&zwnj;&nbsp;&zwnj;&nbsp;&zwnj;
   </div>
+
+  <table role="presentation" border="0" cellpadding="0" cellspacing="0" width="100%" style="background-color: #F1F5F9; padding: 36px 16px;">
+    <tr>
+      <td align="center">
+        <!--[if mso]>
+        <table align="center" border="0" cellpadding="0" cellspacing="0" width="560">
+        <tr>
+        <td>
+        <![endif]-->
+        <table role="presentation" border="0" cellpadding="0" cellspacing="0" width="100%" style="max-width: 560px; margin: 0 auto; background-color: #FFFFFF; border-radius: 20px; border: 1px solid #E2E8F0; overflow: hidden; box-shadow: 0 10px 25px -5px rgba(15, 23, 42, 0.06);">
+          <!-- TOP BRAND ACCENT -->
+          <tr>
+            <td style="height: 5px; background-color: #0065F2; font-size: 0; line-height: 0;">&nbsp;</td>
+          </tr>
+
+          <!-- HEADER -->
+          <tr>
+            <td align="center" style="padding: 32px 32px 18px 32px; text-align: center;">
+              <img
+                src="https://ik.imagekit.io/splitmateapp/notification_large.png"
+                alt="SplitMate"
+                width="56"
+                height="56"
+                style="display: block; margin: 0 auto 12px auto; width: 56px; height: 56px; border-radius: 14px; object-fit: contain; border: 0; outline: none; text-decoration: none;"
+              />
+              <span style="display: inline-block; background-color: #EFF6FF; color: #0065F2; font-size: 11px; font-weight: 700; letter-spacing: 1px; padding: 5px 12px; border-radius: 999px; border: 1px solid #DBEAFE;">
+                ${badgeLabel}
+              </span>
+            </td>
+          </tr>
+
+          <!-- BODY CONTENT -->
+          <tr>
+            <td style="padding: 4px 36px 32px 36px;">
+              <h1 style="margin: 0 0 12px 0; font-size: 24px; line-height: 32px; font-weight: 800; color: #0F172A; letter-spacing: -0.4px; text-align: center;">
+                ${heading}
+              </h1>
+
+              <p style="margin: 0 0 6px 0; font-size: 15px; line-height: 24px; color: #334155; font-weight: 600; text-align: center;">
+                ${bodyLine1}
+              </p>
+              <p style="margin: 0 0 26px 0; font-size: 15px; line-height: 23px; color: #475569; text-align: center;">
+                ${bodyLine2}
+              </p>
+
+              <!-- OTP CONTAINER -->
+              <table role="presentation" border="0" cellpadding="0" cellspacing="0" width="100%" style="background-color: #F8FAFC; border: 1.5px solid #BFDBFE; border-radius: 14px; margin-bottom: 18px;">
+                <tr>
+                  <td style="padding: 22px 16px; text-align: center;">
+                    <p style="margin: 0 0 8px 0; font-size: 11px; font-weight: 700; letter-spacing: 1.2px; text-transform: uppercase; color: #64748B;">
+                      One-Time Verification Code
+                    </p>
+                    <div style="font-family: 'SF Mono', Consolas, 'Liberation Mono', Menlo, Courier, monospace; font-size: 38px; line-height: 44px; font-weight: 800; letter-spacing: 10px; color: #0065F2; margin: 0; padding-left: 10px;">
+                      ${options.otp}
+                    </div>
+                  </td>
+                </tr>
+              </table>
+
+              <p style="margin: 0 0 20px 0; font-size: 13px; color: #475569; font-weight: 600; text-align: center;">
+                Expires in 10 minutes
+              </p>
+
+              <!-- SECURITY CALLOUT -->
+              <table role="presentation" border="0" cellpadding="0" cellspacing="0" width="100%" style="background-color: #FEF2F2; border: 1px solid #FECACA; border-radius: 10px; margin-bottom: 24px;">
+                <tr>
+                  <td style="padding: 12px 16px; text-align: center;">
+                    <p style="margin: 0; font-size: 13px; line-height: 19px; color: #991B1B; font-weight: 600;">
+                      Never share this code with anyone. SplitMate support will never ask you for your OTP.
+                    </p>
+                  </td>
+                </tr>
+              </table>
+
+              <p style="margin: 0; font-size: 13px; line-height: 20px; color: #64748B; border-top: 1px solid #E2E8F0; padding-top: 18px; text-align: center;">
+                ${additionalMessage}
+              </p>
+            </td>
+          </tr>
+
+          <!-- FOOTER -->
+          <tr>
+            <td style="padding: 24px 32px; background-color: #F8FAFC; border-top: 1px solid #E2E8F0; text-align: center;">
+              <p style="margin: 0 0 4px 0; font-size: 14px; font-weight: 700; color: #1E293B;">
+                SplitMate &bull; Spend, Split, Settle.
+              </p>
+              <p style="margin: 0 0 14px 0; font-size: 12px; color: #64748B;">
+                Need help? <a href="mailto:support@fyndralabs.com" style="color: #0065F2; text-decoration: none; font-weight: 600;">support@fyndralabs.com</a>
+              </p>
+
+              <p style="margin: 0 0 12px 0; font-size: 12px; line-height: 20px; color: #64748B;">
+                <a href="https://www.fyndralabs.com/products/splitmate" style="color: #0065F2; text-decoration: none; font-weight: 500;">Website</a> &nbsp;&bull;&nbsp;
+                <a href="https://www.fyndralabs.com/products/splitmate/privacy" style="color: #0065F2; text-decoration: none; font-weight: 500;">Privacy Policy</a> &nbsp;&bull;&nbsp;
+                <a href="https://www.fyndralabs.com/products/splitmate/terms" style="color: #0065F2; text-decoration: none; font-weight: 500;">Terms</a> &nbsp;&bull;&nbsp;
+                <a href="https://www.fyndralabs.com/products/splitmate#faq" style="color: #0065F2; text-decoration: none; font-weight: 500;">Help &amp; FAQ</a>
+              </p>
+
+              <p style="margin: 0; font-size: 11px; color: #94A3B8;">
+                &copy; ${year} Fyndra Labs. All rights reserved.
+              </p>
+            </td>
+          </tr>
+        </table>
+        <!--[if mso]>
+        </td>
+        </tr>
+        </table>
+        <![endif]-->
+      </td>
+    </tr>
+  </table>
 </body>
 </html>`;
 
@@ -166,7 +216,12 @@ export function generateOTPEmailHTML(options: { mode: 'signup' | 'reset' | strin
 
 // ================= SEND OTP (HTTP onRequest) =================
 // Merged logic from sendOTPEmail and sendOTPEmailTest
-export const sendOTPEmailTest = onRequest({ secrets: [BREVO_API_KEY] }, async (req, res) => {
+export const sendOTPEmailTest = onRequest({ cors: true, secrets: [BREVO_API_KEY] }, async (req, res) => {
+  if (req.method === 'OPTIONS') {
+    res.status(204).send();
+    return;
+  }
+
   try {
     const email = req.body?.email?.toString().trim().toLowerCase();
     const mode = req.body?.mode || 'none'; // 'signup' | 'reset' | 'none'
@@ -177,10 +232,17 @@ export const sendOTPEmailTest = onRequest({ secrets: [BREVO_API_KEY] }, async (r
       return;
     }
 
-    // ✅ ACCOUNT EXISTENCE CHECKS
+    // ✅ ACCOUNT EXISTENCE & PROVIDER CHECKS
     if (mode === 'signup') {
       try {
-        await auth.getUserByEmail(email);
+        const existingUserRecord = await auth.getUserByEmail(email);
+        const providers = existingUserRecord.providerData.map((p) => p.providerId);
+        if (providers.includes('google.com') && !providers.includes('password')) {
+          res.status(400).json({
+            error: 'This email is already registered using Google Sign-In. Please sign in using "Continue with Google".',
+          });
+          return;
+        }
         res.status(400).json({ error: "An account with this email already exists. Please sign in instead." });
         return;
       } catch (e: any) {
@@ -189,7 +251,14 @@ export const sendOTPEmailTest = onRequest({ secrets: [BREVO_API_KEY] }, async (r
       }
     } else if (mode === 'reset') {
       try {
-        await auth.getUserByEmail(email);
+        const existingUserRecord = await auth.getUserByEmail(email);
+        const providers = existingUserRecord.providerData.map((p) => p.providerId);
+        if (providers.includes('google.com') && !providers.includes('password')) {
+          res.status(400).json({
+            error: 'This email is registered using Google Sign-In. It does not have a separate password. Please sign in using "Continue with Google".',
+          });
+          return;
+        }
       } catch (e: any) {
         if (e.code === 'auth/user-not-found') {
           res.status(404).json({ error: "No account found with this email. Please sign up first." });

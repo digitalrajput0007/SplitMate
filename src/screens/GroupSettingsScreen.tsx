@@ -17,7 +17,7 @@ import {
 } from 'react-native';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { NativeStackScreenProps } from '@react-navigation/native-stack';
-import { MaterialIcons } from '@expo/vector-icons';
+import MaterialIcons from '@expo/vector-icons/MaterialIcons';
 import DateTimePicker from '@react-native-community/datetimepicker';
 import { RootStackParamList } from '../navigation/types';
 import { Colors, Spacing, BorderRadius, Typography, Shadows } from '../theme';
@@ -55,6 +55,8 @@ import { getEffectivePayers } from '../services/debtSimplifier';
 import { AddGroupMemberModal } from './AddGroupMemberModal';
 import { GroupTypeOption } from './CreateGroupModal';
 import { showInterstitialAd } from '../services/adMobService';
+import { CustomGroupTypeModal, useCustomGroupTypes } from '../components/CustomGroupTypeModal';
+import { triggerLightHaptic } from '../utils/haptics';
 
 type Props = NativeStackScreenProps<RootStackParamList, 'GroupSettings'>;
 
@@ -75,6 +77,39 @@ export default function GroupSettingsScreen({ navigation, route }: Props) {
   const [group, setGroup] = useState<GroupData | null>(null);
   const [groupName, setGroupName] = useState('');
   const [groupType, setGroupType] = useState<GroupTypeOption>('Other');
+  const [showCustomGroupTypeModal, setShowCustomGroupTypeModal] = useState(false);
+
+  const { customGroupTypes, addCustomGroupType, removeCustomGroupType } = useCustomGroupTypes(currentUser?.uid);
+
+  const allGroupTypeOptions = React.useMemo(() => {
+    const base = [...GROUP_TYPES];
+    const seen = new Set(base.map((t) => t.id.toLowerCase()));
+    const pushUnique = (raw?: string) => {
+      const cleaned = raw?.trim();
+      if (cleaned && !seen.has(cleaned.toLowerCase())) {
+        seen.add(cleaned.toLowerCase());
+        base.push({ id: cleaned, label: cleaned, icon: 'label' });
+      }
+    };
+    customGroupTypes.forEach(pushUnique);
+    if (groupType) pushUnique(groupType);
+    return base;
+  }, [customGroupTypes, groupType]);
+
+  const customTypeSet = React.useMemo(() => new Set(customGroupTypes), [customGroupTypes]);
+
+  const handleLongPressCustomType = (typeId: string) => {
+    if (!isOwner || !customTypeSet.has(typeId)) return;
+    dialog.showConfirm(
+      'Remove Group Type',
+      `Remove "${typeId}" from your saved custom group types?`,
+      async () => {
+        await removeCustomGroupType(typeId);
+        if (groupType === typeId) setGroupType('Other');
+      },
+      { confirmText: 'Remove', destructive: true }
+    );
+  };
   const [groupPhoto, setGroupPhoto] = useState<string | null>(null);
   const [groupPhotoThumbnail, setGroupPhotoThumbnail] = useState<string | null>(null);
   const [groupPhotoMetadata, setGroupPhotoMetadata] = useState<any>(null);
@@ -191,7 +226,7 @@ export default function GroupSettingsScreen({ navigation, route }: Props) {
             'Group Deleted',
             'The group owner has deleted this group.',
             () => {
-              navigation.navigate('MainTabs', { screen: 'Groups' } as any);
+              navigation.navigate('MainTabs', { screen: 'GroupsTab' } as any);
             }
           );
         }
@@ -227,6 +262,7 @@ export default function GroupSettingsScreen({ navigation, route }: Props) {
 
     // 1. Calculate from expenses
     userExpenses.forEach((item) => {
+      if ((item as any).isDeleted) return;
       const payers = getEffectivePayers(item);
       const splits = item.splitDetails || {};
       const myPaid = payers[uid] || 0;
@@ -497,7 +533,7 @@ export default function GroupSettingsScreen({ navigation, route }: Props) {
           try {
             await deleteGroupFromFirestore(groupId);
             showInterstitialAd(() => {
-              navigation.navigate('MainTabs', { screen: 'Groups' } as any);
+              navigation.navigate('MainTabs', { screen: 'GroupsTab' } as any);
             });
           } catch (e) {
             isDeletingRef.current = false;
@@ -529,7 +565,7 @@ export default function GroupSettingsScreen({ navigation, route }: Props) {
       async () => {
         try {
           await leaveGroupInFirestore(groupId, currentUser.uid);
-          navigation.navigate('MainTabs', { screen: 'Groups' } as any);
+          navigation.navigate('MainTabs', { screen: 'GroupsTab' } as any);
         } catch (e) {
           dialog.showError('Error', 'Failed to leave group.');
         }
@@ -554,7 +590,7 @@ export default function GroupSettingsScreen({ navigation, route }: Props) {
 
       setTransferringAdmin(false);
       setTransferAdminModalVisible(false);
-      navigation.navigate('MainTabs', { screen: 'Groups' } as any);
+      navigation.navigate('MainTabs', { screen: 'GroupsTab' } as any);
     } catch (e: any) {
       setTransferringAdmin(false);
       dialog.showError('Error', e.message || 'Failed to transfer admin rights and leave group.');
@@ -591,7 +627,7 @@ export default function GroupSettingsScreen({ navigation, route }: Props) {
           isDeletingRef.current = true;
           await deleteGroupFromFirestore(groupId);
           showInterstitialAd(() => {
-            navigation.navigate('MainTabs', { screen: 'Groups' } as any);
+            navigation.navigate('MainTabs', { screen: 'GroupsTab' } as any);
           });
         } catch (error: any) {
           isDeletingRef.current = false;
@@ -700,7 +736,7 @@ export default function GroupSettingsScreen({ navigation, route }: Props) {
         <View style={styles.inputGroup}>
           <Text style={[styles.inputLabel, { color: colors.onSurfaceVariant }]}>Group type</Text>
           <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.singleRowTypeContainer}>
-            {GROUP_TYPES.map((t) => {
+            {allGroupTypeOptions.map((t) => {
               const isSelected = groupType === t.id;
               return (
                 <TouchableOpacity
@@ -714,7 +750,20 @@ export default function GroupSettingsScreen({ navigation, route }: Props) {
                       opacity: isOwner || isSelected ? 1 : 0.5
                     },
                   ]}
-                  onPress={isOwner ? () => setGroupType(t.id) : undefined}
+                  onPress={
+                    isOwner
+                      ? () => {
+                          triggerLightHaptic();
+                          setGroupType(t.id);
+                        }
+                      : undefined
+                  }
+                  onLongPress={
+                    isOwner && customTypeSet.has(t.id)
+                      ? () => handleLongPressCustomType(t.id)
+                      : undefined
+                  }
+                  delayLongPress={400}
                   activeOpacity={0.8}
                 >
                   <MaterialIcons
@@ -729,6 +778,29 @@ export default function GroupSettingsScreen({ navigation, route }: Props) {
                 </TouchableOpacity>
               );
             })}
+            {isOwner && (
+              <TouchableOpacity
+                style={[
+                  styles.singleRowTypeBtn,
+                  {
+                    backgroundColor: colors.surfaceContainerLow,
+                    borderColor: colors.primary,
+                    borderWidth: 1,
+                    borderStyle: 'dashed',
+                  },
+                ]}
+                onPress={() => {
+                  triggerLightHaptic();
+                  setShowCustomGroupTypeModal(true);
+                }}
+                activeOpacity={0.8}
+              >
+                <MaterialIcons name="add" size={18} color={colors.primary} style={{ marginRight: 4 }} />
+                <Text style={[styles.singleRowTypeLabel, { color: colors.primary, fontWeight: '700' }]}>
+                  Custom
+                </Text>
+              </TouchableOpacity>
+            )}
           </ScrollView>
         </View>
 
@@ -1270,6 +1342,14 @@ export default function GroupSettingsScreen({ navigation, route }: Props) {
           </View>
         </View>
       </Modal>
+
+      <CustomGroupTypeModal
+        visible={showCustomGroupTypeModal}
+        existingTypes={allGroupTypeOptions.map((t) => t.id)}
+        onClose={() => setShowCustomGroupTypeModal(false)}
+        onSelectType={(typeName) => setGroupType(typeName)}
+        onSaveNewType={addCustomGroupType}
+      />
     </SafeAreaView>
   );
 }

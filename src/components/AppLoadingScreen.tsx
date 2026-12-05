@@ -7,9 +7,9 @@ import { Typography, Spacing, BorderRadius } from '../theme';
 import { useTheme } from '../context/ThemeContext';
 
 const STATUS_MESSAGES = [
-  'Securing your session...',
-  'Syncing your groups...',
-  'Preparing balances...',
+  'Loading your groups...',
+  'Syncing expenses & balances...',
+  'Preparing your dashboard...',
 ];
 
 export const AppLoadingScreen = () => {

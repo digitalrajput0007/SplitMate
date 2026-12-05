@@ -9,7 +9,7 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { NativeStackScreenProps } from '@react-navigation/native-stack';
-import { MaterialIcons } from '@expo/vector-icons';
+import MaterialIcons from '@expo/vector-icons/MaterialIcons';
 import { RootStackParamList } from '../navigation/types';
 import { Colors, Spacing, BorderRadius, Typography, Shadows } from '../constants/theme';
 import { useTheme } from '../context/ThemeContext';
@@ -29,6 +29,9 @@ export default function NotificationsScreen({ navigation }: Props) {
   const { colors, isDark } = useTheme();
   const [notifications, setNotifications] = useState<AppNotification[]>([]);
   const [loading, setLoading] = useState(true);
+  const [markingAll, setMarkingAll] = useState(false);
+
+  const unreadCount = notifications.filter((n) => !n.isRead && !n.read).length;
 
   useEffect(() => {
     if (!currentUser?.uid) {
@@ -44,13 +47,27 @@ export default function NotificationsScreen({ navigation }: Props) {
     return () => unsub();
   }, [currentUser]);
 
+  const handleMarkAllRead = async () => {
+    if (markingAll || unreadCount === 0) return;
+    setMarkingAll(true);
+    try {
+      const unread = notifications.filter((n) => !n.isRead && !n.read);
+      await Promise.all(
+        unread.map((item) => markNotificationAsRead(item.id || item.notificationId))
+      );
+    } finally {
+      setMarkingAll(false);
+    }
+  };
+
   const handlePressNotif = async (item: AppNotification) => {
     const id = item.id || item.notificationId;
     if (id && !item.isRead && !item.read) {
       await markNotificationAsRead(id);
     }
 
-    const isExpense = String(item.type).toUpperCase() === 'EXPENSE';
+    const upperType = String(item.type || '').toUpperCase();
+    const isExpense = upperType === 'EXPENSE';
     const expenseId = item.data?.expenseId || (item as any).expenseId;
 
     if (isExpense && expenseId) {
@@ -61,20 +78,36 @@ export default function NotificationsScreen({ navigation }: Props) {
       return;
     }
 
-    if (
-      item.type === 'GROUP_INVITE' || 
-      item.type === 'group_invitation' || 
-      item.type.toUpperCase() === 'SETTLEMENT' || 
-      item.type.toUpperCase() === 'REMINDER' || 
-      item.type.toUpperCase() === 'PAYMENT_REMINDER'
-    ) {
-      navigation.navigate('MainTabs');
-    } else if (item.data?.groupId) {
+    if (upperType === 'REMINDER' || upperType === 'PAYMENT_REMINDER') {
+      if (item.data?.groupId) {
+        navigation.navigate('SettleUp', { groupId: item.data.groupId });
+      } else {
+        navigation.navigate('SettlementCenter');
+      }
+      return;
+    }
+
+    if (upperType === 'SETTLEMENT') {
+      if (item.data?.groupId) {
+        navigation.navigate('GroupDetail', {
+          groupId: item.data.groupId,
+          groupName: item.data.groupName || 'Group',
+        });
+      } else {
+        navigation.navigate('SettlementCenter');
+      }
+      return;
+    }
+
+    if (item.data?.groupId && upperType !== 'GROUP_INVITE' && upperType !== 'GROUP_INVITATION') {
       navigation.navigate('GroupDetail', {
         groupId: item.data.groupId,
-        groupName: item.data.groupName || 'Group'
+        groupName: item.data.groupName || 'Group',
       });
+      return;
     }
+
+    navigation.navigate('MainTabs');
   };
 
   return (
@@ -84,17 +117,32 @@ export default function NotificationsScreen({ navigation }: Props) {
           <MaterialIcons name="arrow-back" size={24} color={colors.onBackground} />
         </TouchableOpacity>
         <Text style={[styles.topBarTitle, { color: colors.onBackground }]}>Notifications</Text>
-        <View style={{ width: 40 }} />
+        {unreadCount > 0 ? (
+          <TouchableOpacity
+            onPress={handleMarkAllRead}
+            disabled={markingAll}
+            style={[styles.markAllBtn, { backgroundColor: colors.primary + '16' }]}
+            activeOpacity={0.75}
+          >
+            <Text style={[styles.markAllText, { color: colors.primary }]}>
+              {markingAll ? 'Wait...' : 'Read all'}
+            </Text>
+          </TouchableOpacity>
+        ) : (
+          <View style={{ width: 64 }} />
+        )}
       </View>
 
       <ScrollView contentContainerStyle={styles.scroll} showsVerticalScrollIndicator={false}>
         {loading ? (
           <ActivityIndicator size="small" color={colors.primary} style={{ marginVertical: 24 }} />
         ) : notifications.length === 0 ? (
-          <View style={[styles.emptyCard, { backgroundColor: colors.surfaceContainer, borderColor: colors.divider }]}>
-            <Text style={styles.emptyEmoji}>🔔</Text>
+          <View style={[styles.emptyCard, { backgroundColor: colors.surfaceContainerLowest, borderColor: colors.divider }]}>
+            <View style={[styles.emptyIconCircle, { backgroundColor: colors.primary + '16' }]}>
+              <MaterialIcons name="notifications-none" size={32} color={colors.primary} />
+            </View>
             <Text style={[styles.emptyTitle, { color: colors.onBackground }]}>No Notifications</Text>
-            <Text style={[styles.emptySub, { color: colors.onSurfaceVariant }]}>You are all caught up! New payment reminders will show up here.</Text>
+            <Text style={[styles.emptySub, { color: colors.onSurfaceVariant }]}>You are all caught up! New alerts and reminders will show up here.</Text>
           </View>
         ) : (
           <View style={styles.list}>
@@ -149,20 +197,27 @@ const styles = StyleSheet.create({
     paddingBottom: Spacing.sm,
   },
   backBtn: { width: 48, height: 48, alignItems: 'center', justifyContent: 'center' },
-  topBarTitle: { ...Typography.titleMd, color: Colors.onBackground, fontWeight: '600' },
+  topBarTitle: { ...Typography.titleMd, fontWeight: '600' },
+  markAllBtn: { paddingHorizontal: 12, paddingVertical: 6, borderRadius: BorderRadius.full },
+  markAllText: { fontSize: 12, fontWeight: '700' },
   scroll: { paddingHorizontal: Spacing.containerMargin, paddingBottom: Spacing.xxl },
   emptyCard: {
     padding: Spacing.xl,
-    backgroundColor: Colors.surfaceContainerLowest,
     borderRadius: BorderRadius.lg,
     alignItems: 'center',
     gap: Spacing.xs,
     borderWidth: 1,
-    borderColor: Colors.divider,
   },
-  emptyEmoji: { fontSize: 36 },
-  emptyTitle: { ...Typography.titleMd, color: Colors.onBackground },
-  emptySub: { ...Typography.bodyMd, color: Colors.onSurfaceVariant, textAlign: 'center' },
+  emptyIconCircle: {
+    width: 60,
+    height: 60,
+    borderRadius: 30,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginBottom: Spacing.xs,
+  },
+  emptyTitle: { ...Typography.titleMd },
+  emptySub: { ...Typography.bodyMd, textAlign: 'center' },
   list: { gap: Spacing.sm },
   card: {
     flexDirection: 'row',

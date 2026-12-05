@@ -1,7 +1,7 @@
 import React, { useMemo } from 'react';
 import { View, Text, StyleSheet, TouchableOpacity, Dimensions } from 'react-native';
 import Svg, { Path, Circle, G } from 'react-native-svg';
-import { MaterialIcons } from '@expo/vector-icons';
+import MaterialIcons from '@expo/vector-icons/MaterialIcons';
 import { formatCurrency } from '../../services/firestoreService';
 import { Spacing, BorderRadius, Typography, Shadows } from '../../constants/theme';
 import { LightColors } from '../../theme';
@@ -60,6 +60,11 @@ export const InteractiveDonutChart: React.FC<InteractiveDonutChartProps> = ({
     return data.filter((item) => item.value > 0);
   }, [data]);
 
+  const sliceTotal = useMemo(() => {
+    const sum = validItems.reduce((acc, item) => acc + item.value, 0);
+    return sum > 0 ? sum : totalValue;
+  }, [validItems, totalValue]);
+
   const selectedItem = useMemo(() => {
     if (!selectedId) return null;
     return data.find((d) => d.id === selectedId) || null;
@@ -67,13 +72,13 @@ export const InteractiveDonutChart: React.FC<InteractiveDonutChartProps> = ({
 
   // Compute geometric paths for slices
   const slices = useMemo(() => {
-    if (totalValue <= 0 || validItems.length === 0) return [];
+    if (sliceTotal <= 0 || validItems.length === 0) return [];
 
     let currentAngle = 0;
     const isSingleSlice = validItems.length === 1;
 
     return validItems.map((item) => {
-      const fraction = item.value / totalValue;
+      const fraction = item.value / sliceTotal;
       const angleDelta = fraction * 2 * Math.PI;
       const startAngle = currentAngle;
       const endAngle = currentAngle + angleDelta;
@@ -125,7 +130,7 @@ export const InteractiveDonutChart: React.FC<InteractiveDonutChartProps> = ({
         isSelected,
       };
     });
-  }, [validItems, totalValue, outerRadius, innerRadius, center, selectedId]);
+  }, [validItems, sliceTotal, outerRadius, innerRadius, center, selectedId]);
 
   const handleToggle = (id: string) => {
     if (selectedId === id) {
@@ -200,7 +205,7 @@ export const InteractiveDonutChart: React.FC<InteractiveDonutChartProps> = ({
                 {formatCurrency(selectedItem.value)}
               </Text>
               <Text style={[styles.centerPctText, { color: colors.onSurfaceVariant }]}>
-                {totalValue > 0 ? Math.round((selectedItem.value / totalValue) * 100) : 0}% of total
+                {sliceTotal > 0 ? Math.round((selectedItem.value / sliceTotal) * 100) : 0}% of total
               </Text>
             </>
           ) : (
@@ -262,7 +267,7 @@ export const InteractiveDonutChart: React.FC<InteractiveDonutChartProps> = ({
                 {selectedItem.label}
               </Text>
               <Text style={[styles.selectedDetailSub, { color: colors.onSurfaceVariant }]}>
-                {totalValue > 0 ? Math.round((selectedItem.value / totalValue) * 100) : 0}% contribution
+                {sliceTotal > 0 ? Math.round((selectedItem.value / sliceTotal) * 100) : 0}% contribution
                 {selectedItem.secondaryLabel && selectedItem.secondaryAmount !== undefined
                   ? ` • ${selectedItem.secondaryLabel}: ${formatCurrency(selectedItem.secondaryAmount)}`
                   : ''}
@@ -288,7 +293,7 @@ export const InteractiveDonutChart: React.FC<InteractiveDonutChartProps> = ({
         <View style={styles.legendContainer}>
           {data.map((item) => {
             const isSelected = selectedId === item.id;
-            const pct = totalValue > 0 ? Math.round((item.value / totalValue) * 100) : 0;
+            const pct = sliceTotal > 0 ? Math.round((item.value / sliceTotal) * 100) : 0;
 
             return (
               <TouchableOpacity

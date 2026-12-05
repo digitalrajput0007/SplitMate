@@ -11,7 +11,7 @@ import {
   Easing,
   Platform,
 } from 'react-native';
-import { MaterialIcons } from '@expo/vector-icons';
+import MaterialIcons from '@expo/vector-icons/MaterialIcons';
 import { useTheme } from './ThemeContext';
 import { BorderRadius, Spacing, Typography, Shadows } from '../theme';
 import { triggerLightHaptic, triggerSuccessHaptic, triggerWarningHaptic } from '../utils/haptics';
@@ -144,72 +144,118 @@ export const DialogProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
   // Animations
   const backdropOpacity = useRef(new Animated.Value(0)).current;
-  const dialogScale = useRef(new Animated.Value(0.85)).current;
+  const dialogScale = useRef(new Animated.Value(0.96)).current;
   const dialogOpacity = useRef(new Animated.Value(0)).current;
+  const isClosingRef = useRef(false);
+  const hasAnimatedInRef = useRef(false);
+  const showFallbackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const clearShowFallbackTimer = useCallback(() => {
+    if (showFallbackTimerRef.current) {
+      clearTimeout(showFallbackTimerRef.current);
+      showFallbackTimerRef.current = null;
+    }
+  }, []);
 
   const animateIn = useCallback(() => {
-    backdropOpacity.setValue(0);
-    dialogScale.setValue(0.85);
-    dialogOpacity.setValue(0);
+    clearShowFallbackTimer();
+    if (isClosingRef.current || hasAnimatedInRef.current) return;
+    hasAnimatedInRef.current = true;
 
     Animated.parallel([
       Animated.timing(backdropOpacity, {
         toValue: 1,
-        duration: 200,
-        useNativeDriver: true,
-      }),
-      Animated.spring(dialogScale, {
-        toValue: 1,
-        tension: 65,
-        friction: 8,
-        useNativeDriver: true,
-      }),
-      Animated.timing(dialogOpacity, {
-        toValue: 1,
-        duration: 180,
-        easing: Easing.out(Easing.ease),
-        useNativeDriver: true,
-      }),
-    ]).start();
-  }, [backdropOpacity, dialogScale, dialogOpacity]);
-
-  const animateOut = useCallback((callback?: () => void) => {
-    Animated.parallel([
-      Animated.timing(backdropOpacity, {
-        toValue: 0,
         duration: 150,
+        easing: Easing.out(Easing.cubic),
         useNativeDriver: true,
       }),
       Animated.timing(dialogScale, {
-        toValue: 0.9,
-        duration: 150,
-        easing: Easing.in(Easing.ease),
+        toValue: 1,
+        duration: 160,
+        easing: Easing.out(Easing.cubic),
+        useNativeDriver: true,
+      }),
+      Animated.timing(dialogOpacity, {
+        toValue: 1,
+        duration: 140,
+        easing: Easing.out(Easing.cubic),
+        useNativeDriver: true,
+      }),
+    ]).start();
+  }, [backdropOpacity, dialogScale, dialogOpacity, clearShowFallbackTimer]);
+
+  const animateOut = useCallback((callback?: () => void) => {
+    clearShowFallbackTimer();
+    if (isClosingRef.current) return;
+    isClosingRef.current = true;
+
+    backdropOpacity.stopAnimation();
+    dialogScale.stopAnimation();
+    dialogOpacity.stopAnimation();
+
+    Animated.parallel([
+      Animated.timing(backdropOpacity, {
+        toValue: 0,
+        duration: 110,
+        easing: Easing.out(Easing.ease),
+        useNativeDriver: true,
+      }),
+      Animated.timing(dialogScale, {
+        toValue: 0.96,
+        duration: 110,
+        easing: Easing.out(Easing.ease),
         useNativeDriver: true,
       }),
       Animated.timing(dialogOpacity, {
         toValue: 0,
-        duration: 140,
+        duration: 110,
+        easing: Easing.out(Easing.ease),
         useNativeDriver: true,
       }),
-    ]).start(() => {
+    ]).start(({ finished }) => {
+      if (!finished) {
+        isClosingRef.current = false;
+        return;
+      }
+      backdropOpacity.setValue(0);
+      dialogScale.setValue(0.96);
+      dialogOpacity.setValue(0);
+      hasAnimatedInRef.current = false;
+      isClosingRef.current = false;
       setVisible(false);
       setConfig(null);
-      callback?.();
+      if (callback) {
+        requestAnimationFrame(() => {
+          callback();
+        });
+      }
     });
-  }, [backdropOpacity, dialogScale, dialogOpacity]);
+  }, [backdropOpacity, dialogScale, dialogOpacity, clearShowFallbackTimer]);
 
   const showDialog = useCallback((options: DialogOptions) => {
     if (options.type === 'success') triggerSuccessHaptic();
     else if (options.type === 'warning' || options.type === 'error') triggerWarningHaptic();
     else triggerLightHaptic();
 
+    clearShowFallbackTimer();
+    backdropOpacity.stopAnimation();
+    dialogScale.stopAnimation();
+    dialogOpacity.stopAnimation();
+
+    isClosingRef.current = false;
+    hasAnimatedInRef.current = false;
+    backdropOpacity.setValue(0);
+    dialogScale.setValue(0.96);
+    dialogOpacity.setValue(0);
+
     setConfig(options);
     setVisible(true);
-    // Slight tick to ensure modal mounts before animation runs
-    requestAnimationFrame(() => {
+
+    // Run entry animation in Modal.onShow on native; timer guarantees Web/fallback still shows cleanly.
+    showFallbackTimerRef.current = setTimeout(() => {
       animateIn();
-    });
-  }, [animateIn]);
+    }, 60);
+  }, [animateIn, backdropOpacity, dialogScale, dialogOpacity, clearShowFallbackTimer]);
 
   const hideDialog = useCallback(() => {
     animateOut();
@@ -319,9 +365,10 @@ export const DialogProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       showConfirm,
     };
     return () => {
+      clearShowFallbackTimer();
       globalDialogHandler = null;
     };
-  }, [showDialog, hideDialog, showAlert, showSuccess, showWarning, showError, showConfirm]);
+  }, [showDialog, hideDialog, showAlert, showSuccess, showWarning, showError, showConfirm, clearShowFallbackTimer]);
 
   // Determine badge styling and icon based on dialog type
   const getTypeConfig = (type: DialogType = 'info', customIcon?: keyof typeof MaterialIcons.glyphMap) => {
@@ -390,34 +437,37 @@ export const DialogProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     >
       {children}
 
-      <Modal
-        visible={visible}
-        transparent
-        animationType="none"
-        onRequestClose={hideDialog}
-        statusBarTranslucent
-      >
-        <TouchableWithoutFeedback onPress={hideDialog}>
-          <Animated.View
-            style={[
-              styles.backdrop,
-              {
-                opacity: backdropOpacity,
-              },
-            ]}
-          >
-            <TouchableWithoutFeedback onPress={(e) => e.stopPropagation()}>
+      {visible && config && (
+        <Modal
+          visible={visible}
+          transparent
+          animationType="none"
+          onShow={animateIn}
+          onRequestClose={hideDialog}
+          statusBarTranslucent
+        >
+          <View style={styles.modalRoot} collapsable={false}>
+            <TouchableWithoutFeedback onPress={hideDialog}>
               <Animated.View
                 style={[
-                  styles.dialogCard,
+                  styles.backdropOverlay,
                   {
-                    backgroundColor: colors.surfaceContainerLowest,
-                    borderColor: colors.divider,
-                    opacity: dialogOpacity,
-                    transform: [{ scale: dialogScale }],
+                    opacity: backdropOpacity,
                   },
                 ]}
-              >
+              />
+            </TouchableWithoutFeedback>
+            <Animated.View
+              style={[
+                styles.dialogCard,
+                {
+                  backgroundColor: colors.surfaceContainerLowest,
+                  borderColor: colors.divider,
+                  opacity: dialogOpacity,
+                  transform: [{ scale: dialogScale }],
+                },
+              ]}
+            >
                 {/* Visual Icon Badge */}
                 <View
                   style={[
@@ -460,7 +510,7 @@ export const DialogProvider: React.FC<{ children: React.ReactNode }> = ({ childr
                       btnBg = colors.error;
                       textColor = colors.onError;
                     } else if (isOutline) {
-                      btnBg = 'transparent';
+                      btnBg = colors.surfaceContainerLowest;
                       textColor = colors.primary;
                       btnBorder = colors.primary;
                     } else if (isGhost) {
@@ -468,12 +518,15 @@ export const DialogProvider: React.FC<{ children: React.ReactNode }> = ({ childr
                       textColor = colors.onSurface;
                     }
 
+                    const disableShadow = isOutline || isGhost;
+
                     return (
                       <TouchableOpacity
                         key={index}
                         activeOpacity={0.8}
                         style={[
                           styles.actionBtn,
+                          disableShadow && { elevation: 0, shadowOpacity: 0 },
                           {
                             backgroundColor: btnBg,
                             borderColor: btnBorder,
@@ -495,7 +548,12 @@ export const DialogProvider: React.FC<{ children: React.ReactNode }> = ({ childr
                             style={{ marginRight: 6 }}
                           />
                         )}
-                        <Text style={[styles.actionBtnText, { color: textColor }]}>
+                        <Text
+                          style={[styles.actionBtnText, { color: textColor }]}
+                          numberOfLines={1}
+                          adjustsFontSizeToFit
+                          minimumFontScale={0.82}
+                        >
                           {act.text}
                         </Text>
                       </TouchableOpacity>
@@ -503,10 +561,9 @@ export const DialogProvider: React.FC<{ children: React.ReactNode }> = ({ childr
                   })}
                 </View>
               </Animated.View>
-            </TouchableWithoutFeedback>
-          </Animated.View>
-        </TouchableWithoutFeedback>
-      </Modal>
+          </View>
+        </Modal>
+      )}
     </DialogContext.Provider>
   );
 };
@@ -520,12 +577,15 @@ export const useDialog = () => {
 };
 
 const styles = StyleSheet.create({
-  backdrop: {
+  modalRoot: {
     flex: 1,
-    backgroundColor: 'rgba(15, 23, 42, 0.65)',
     justifyContent: 'center',
     alignItems: 'center',
     paddingHorizontal: 24,
+  },
+  backdropOverlay: {
+    ...StyleSheet.absoluteFillObject,
+    backgroundColor: 'rgba(15, 23, 42, 0.65)',
   },
   dialogCard: {
     width: '100%',
@@ -536,7 +596,11 @@ const styles = StyleSheet.create({
     paddingBottom: Spacing.lg,
     alignItems: 'center',
     borderWidth: 1,
-    ...Shadows.dialog,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 10 },
+    shadowOpacity: 0.16,
+    shadowRadius: 20,
+    elevation: 0,
   },
   iconBadge: {
     width: 64,
@@ -570,16 +634,19 @@ const styles = StyleSheet.create({
   },
   actionBtn: {
     flex: 1,
-    height: 48,
+    minHeight: 48,
     borderRadius: BorderRadius.md,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    paddingHorizontal: 16,
-    ...Shadows.button,
+    paddingHorizontal: 10,
+    paddingVertical: 10,
+    elevation: 0,
   },
   actionBtnText: {
     ...Typography.titleSm,
+    fontSize: 13.5,
     fontWeight: '700',
+    textAlign: 'center',
   },
 });

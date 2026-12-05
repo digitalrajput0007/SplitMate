@@ -1,5 +1,6 @@
 import React from 'react';
-import { View, Text, StyleSheet } from 'react-native';
+import { View, Text, StyleSheet, TouchableOpacity } from 'react-native';
+import MaterialIcons from '@expo/vector-icons/MaterialIcons';
 import { formatCurrency } from '../../services/firestoreService';
 import { Spacing, BorderRadius, Typography } from '../../constants/theme';
 import { LightColors } from '../../theme';
@@ -21,6 +22,7 @@ interface HorizontalBarChartProps {
   colors: typeof LightColors;
   isDark: boolean;
   emptyLabel?: string;
+  onSelectGroup?: (groupId: string) => void;
 }
 
 export const HorizontalBarChart: React.FC<HorizontalBarChartProps> = ({
@@ -28,6 +30,7 @@ export const HorizontalBarChart: React.FC<HorizontalBarChartProps> = ({
   colors,
   isDark,
   emptyLabel = 'No groups with spending in this period',
+  onSelectGroup,
 }) => {
   const maxSpend = Math.max(...data.map((d) => d.totalSpend), 1);
 
@@ -51,8 +54,11 @@ export const HorizontalBarChart: React.FC<HorizontalBarChartProps> = ({
         const remainingMembersCount = item.members.length - visibleMembers.length;
 
         return (
-          <View
+          <TouchableOpacity
             key={item.groupId}
+            activeOpacity={onSelectGroup ? 0.75 : 1}
+            disabled={!onSelectGroup}
+            onPress={() => onSelectGroup?.(item.groupId)}
             style={[
               styles.card,
               {
@@ -136,11 +142,16 @@ export const HorizontalBarChart: React.FC<HorizontalBarChartProps> = ({
               </View>
 
               <View style={styles.rightSpendWrap}>
-                <Text style={[styles.totalSpend, { color: colors.onSurface }]}>
-                  {formatCurrency(item.totalSpend)}
-                </Text>
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 2 }}>
+                  <Text style={[styles.totalSpend, { color: colors.onSurface }]}>
+                    {formatCurrency(item.totalSpend)}
+                  </Text>
+                  {onSelectGroup && (
+                    <MaterialIcons name="chevron-right" size={16} color={colors.onSurfaceVariant} />
+                  )}
+                </View>
                 <Text style={[styles.spendSubtitle, { color: colors.onSurfaceVariant }]}>
-                  Total spend
+                  Period spend
                 </Text>
               </View>
             </View>
@@ -205,14 +216,14 @@ export const HorizontalBarChart: React.FC<HorizontalBarChartProps> = ({
                   ]}
                 >
                   {item.balance > 0
-                    ? `+${formatCurrency(item.balance)}`
+                    ? `All-time +${formatCurrency(item.balance)}`
                     : item.balance < 0
-                    ? `-${formatCurrency(Math.abs(item.balance))}`
-                    : 'Settled'}
+                    ? `All-time -${formatCurrency(Math.abs(item.balance))}`
+                    : 'All-time settled'}
                 </Text>
               </View>
             </View>
-          </View>
+          </TouchableOpacity>
         );
       })}
     </View>

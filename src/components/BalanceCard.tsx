@@ -1,7 +1,8 @@
 import React from 'react';
 import { View, Text, StyleSheet, TouchableOpacity } from 'react-native';
 import { LinearGradient } from 'expo-linear-gradient';
-import { MaterialIcons, Ionicons } from '@expo/vector-icons';
+import MaterialIcons from '@expo/vector-icons/MaterialIcons';
+import Ionicons from '@expo/vector-icons/Ionicons';
 import Svg, { Circle, Defs, RadialGradient as SVGRadialGradient, Stop } from 'react-native-svg';
 import { Typography, Spacing, BorderRadius, Shadows } from '../theme';
 import { formatCurrency } from '../services/currencyService';

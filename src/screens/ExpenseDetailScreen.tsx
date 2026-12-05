@@ -12,7 +12,7 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { NativeStackScreenProps } from '@react-navigation/native-stack';
-import { MaterialIcons } from '@expo/vector-icons';
+import MaterialIcons from '@expo/vector-icons/MaterialIcons';
 import * as FileSystem from 'expo-file-system';
 import * as Sharing from 'expo-sharing';
 import { RootStackParamList } from '../navigation/types';
@@ -25,7 +25,7 @@ import {
   deleteExpenseFromFirestore,
   subscribeToGroupDetail,
   subscribeToExpenseDetail,
-  getAllUsersFromFirestore,
+  subscribeToAcceptedMembers,
   addCommentToExpense,
   subscribeToExpenseComments,
   ExpenseData,
@@ -106,34 +106,37 @@ export default function ExpenseDetailScreen({ navigation, route }: Props) {
   }, [targetExpenseId]);
 
   useEffect(() => {
-    if (expense?.groupId) {
-      const unsub = subscribeToGroupDetail(expense.groupId, async (data) => {
-        if (data) {
-          setGroup(data);
-          // Fetch names for all member IDs
-          const allUsers = await getAllUsersFromFirestore();
-          const mapping: Record<string, string> = {};
-          const realMapping: Record<string, string> = {};
-          data.memberIds.forEach((uid) => {
-            const user = allUsers.find(u => u.uid === uid);
-            if (user) {
-              mapping[uid] = uid === currentUser?.uid ? 'You' : user.name;
-              realMapping[uid] = user.name;
-            } else {
-              mapping[uid] = uid === currentUser?.uid ? 'You' : 'Member';
-              realMapping[uid] =
-                uid === currentUser?.uid
-                  ? currentUser?.displayName || currentUser?.email?.split('@')[0] || 'Member'
-                  : 'Member';
-            }
-          });
-          setMemberMap(mapping);
-          setRealNameMap(realMapping);
-        }
+    if (!expense?.groupId) return;
+
+    const unsubGroup = subscribeToGroupDetail(expense.groupId, (data) => {
+      if (data) setGroup(data);
+    });
+
+    const unsubMembers = subscribeToAcceptedMembers(expense.groupId, (accepted, pending) => {
+      const mapping: Record<string, string> = {};
+      const realMapping: Record<string, string> = {};
+
+      [...accepted, ...pending].forEach((u) => {
+        if (!u.uid) return;
+        mapping[u.uid] = u.uid === currentUser?.uid ? 'You' : u.name;
+        realMapping[u.uid] = u.name;
       });
-      return () => unsub();
-    }
-  }, [expense?.groupId, currentUser]);
+
+      if (currentUser?.uid && !mapping[currentUser.uid]) {
+        mapping[currentUser.uid] = 'You';
+        realMapping[currentUser.uid] =
+          currentUser.displayName || currentUser.email?.split('@')[0] || 'You';
+      }
+
+      setMemberMap(mapping);
+      setRealNameMap(realMapping);
+    });
+
+    return () => {
+      unsubGroup();
+      unsubMembers();
+    };
+  }, [expense?.groupId, currentUser?.uid]);
 
   if (!expense) {
     return (

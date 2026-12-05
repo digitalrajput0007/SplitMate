@@ -16,7 +16,7 @@ export type RootStackParamList = {
   ForgotPassword: { email?: string };
   Contacts: undefined;
   Analytics: { groupId?: string; dateFilter?: string; openDownloadModal?: boolean } | undefined;
-  AddExpense: { groupId?: string; groupName?: string; initialBillingMonth?: string; autoScanReceipt?: boolean } | undefined;
+  AddExpense: { groupId?: string; groupName?: string; initialBillingMonth?: string; autoScanReceipt?: boolean; initialRecurring?: boolean } | undefined;
   CreateGroup: undefined;
   GroupDetail: { groupId: string; groupName: string };
   SettleUp: { groupId: string; billingMonth?: string };
@@ -29,6 +29,7 @@ export type RootStackParamList = {
   AppTheme: undefined;
   HelpSupport: undefined;
   Notifications: undefined;
+  Account: undefined;
   GroupSettings: { groupId: string };
   ExpenseDetail: { expense?: ExpenseData; expenseId?: string };
   RecurringExpenses: undefined;
@@ -42,8 +43,8 @@ export type RootStackParamList = {
 export type MainTabParamList = {
   HomeTab: undefined;
   GroupsTab: undefined;
+  AddExpenseTab: undefined;
   AnalyticsTab: { groupId?: string; dateFilter?: string; openDownloadModal?: boolean } | undefined;
   ContactsTab?: undefined;
   ActivityTab: undefined;
-  AccountTab: undefined;
 };

@@ -9,7 +9,7 @@ import {
   Animated,
   Easing,
 } from 'react-native';
-import { MaterialIcons } from '@expo/vector-icons';
+import MaterialIcons from '@expo/vector-icons/MaterialIcons';
 import { Typography, BorderRadius, Shadows } from '../constants/theme';
 import { useTheme } from '../context/ThemeContext';
 
@@ -41,35 +41,65 @@ export function M3Dialog({
   const { colors, isDark } = useTheme();
 
   const backdropOpacity = useRef(new Animated.Value(0)).current;
-  const dialogScale = useRef(new Animated.Value(0.85)).current;
+  const dialogScale = useRef(new Animated.Value(0.96)).current;
   const dialogOpacity = useRef(new Animated.Value(0)).current;
+  const isClosingRef = useRef(false);
+  const hasAnimatedInRef = useRef(false);
+  const showFallbackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const clearShowFallbackTimer = () => {
+    if (showFallbackTimerRef.current) {
+      clearTimeout(showFallbackTimerRef.current);
+      showFallbackTimerRef.current = null;
+    }
+  };
+
+  const animateIn = () => {
+    clearShowFallbackTimer();
+    if (isClosingRef.current || hasAnimatedInRef.current) return;
+    hasAnimatedInRef.current = true;
+
+    Animated.parallel([
+      Animated.timing(backdropOpacity, {
+        toValue: 1,
+        duration: 150,
+        easing: Easing.out(Easing.cubic),
+        useNativeDriver: true,
+      }),
+      Animated.timing(dialogScale, {
+        toValue: 1,
+        duration: 160,
+        easing: Easing.out(Easing.cubic),
+        useNativeDriver: true,
+      }),
+      Animated.timing(dialogOpacity, {
+        toValue: 1,
+        duration: 140,
+        easing: Easing.out(Easing.cubic),
+        useNativeDriver: true,
+      }),
+    ]).start();
+  };
 
   useEffect(() => {
     if (visible) {
+      isClosingRef.current = false;
+      hasAnimatedInRef.current = false;
+      clearShowFallbackTimer();
+      showFallbackTimerRef.current = setTimeout(animateIn, 60);
+    } else {
+      clearShowFallbackTimer();
+      backdropOpacity.stopAnimation();
+      dialogScale.stopAnimation();
+      dialogOpacity.stopAnimation();
       backdropOpacity.setValue(0);
-      dialogScale.setValue(0.85);
+      dialogScale.setValue(0.96);
       dialogOpacity.setValue(0);
-
-      Animated.parallel([
-        Animated.timing(backdropOpacity, {
-          toValue: 1,
-          duration: 200,
-          useNativeDriver: true,
-        }),
-        Animated.spring(dialogScale, {
-          toValue: 1,
-          tension: 65,
-          friction: 8,
-          useNativeDriver: true,
-        }),
-        Animated.timing(dialogOpacity, {
-          toValue: 1,
-          duration: 180,
-          useNativeDriver: true,
-        }),
-      ]).start();
+      hasAnimatedInRef.current = false;
+      isClosingRef.current = false;
     }
-  }, [visible, backdropOpacity, dialogScale, dialogOpacity]);
+    return clearShowFallbackTimer;
+  }, [visible]);
 
   if (!visible) return null;
 
@@ -110,66 +140,65 @@ export function M3Dialog({
 
   const badgeConfig = getBadgeConfig();
 
-  const handleDismiss = () => {
+  const runCloseAnimation = (done: () => void) => {
+    if (isClosingRef.current) return;
+    isClosingRef.current = true;
+
+    backdropOpacity.stopAnimation();
+    dialogScale.stopAnimation();
+    dialogOpacity.stopAnimation();
+
     Animated.parallel([
       Animated.timing(backdropOpacity, {
         toValue: 0,
-        duration: 150,
+        duration: 110,
+        easing: Easing.out(Easing.ease),
         useNativeDriver: true,
       }),
       Animated.timing(dialogScale, {
-        toValue: 0.9,
-        duration: 150,
+        toValue: 0.96,
+        duration: 110,
+        easing: Easing.out(Easing.ease),
         useNativeDriver: true,
       }),
       Animated.timing(dialogOpacity, {
         toValue: 0,
-        duration: 140,
+        duration: 110,
+        easing: Easing.out(Easing.ease),
         useNativeDriver: true,
       }),
-    ]).start(() => {
-      onDismiss();
+    ]).start(({ finished }) => {
+      isClosingRef.current = false;
+      if (finished) {
+        backdropOpacity.setValue(0);
+        dialogScale.setValue(0.96);
+        dialogOpacity.setValue(0);
+        hasAnimatedInRef.current = false;
+        done();
+      }
     });
   };
 
-  const handleConfirm = () => {
-    Animated.parallel([
-      Animated.timing(backdropOpacity, {
-        toValue: 0,
-        duration: 150,
-        useNativeDriver: true,
-      }),
-      Animated.timing(dialogScale, {
-        toValue: 0.9,
-        duration: 150,
-        useNativeDriver: true,
-      }),
-      Animated.timing(dialogOpacity, {
-        toValue: 0,
-        duration: 140,
-        useNativeDriver: true,
-      }),
-    ]).start(() => {
-      onConfirm();
-    });
-  };
+  const handleDismiss = () => runCloseAnimation(onDismiss);
+  const handleConfirm = () => runCloseAnimation(onConfirm);
 
   return (
-    <Modal visible={visible} transparent animationType="none" onRequestClose={handleDismiss} statusBarTranslucent>
-      <TouchableWithoutFeedback onPress={handleDismiss}>
-        <Animated.View style={[styles.backdrop, { opacity: backdropOpacity }]}>
-          <TouchableWithoutFeedback onPress={(e) => e.stopPropagation()}>
-            <Animated.View
-              style={[
-                styles.card,
-                {
-                  backgroundColor: colors.surfaceContainerLowest,
-                  borderColor: colors.divider,
-                  opacity: dialogOpacity,
-                  transform: [{ scale: dialogScale }],
-                },
-              ]}
-            >
+    <Modal visible={visible} transparent animationType="none" onShow={animateIn} onRequestClose={handleDismiss} statusBarTranslucent>
+      <View style={styles.root} collapsable={false}>
+        <TouchableWithoutFeedback onPress={handleDismiss}>
+          <Animated.View style={[styles.backdropOverlay, { opacity: backdropOpacity }]} />
+        </TouchableWithoutFeedback>
+        <Animated.View
+          style={[
+            styles.card,
+            {
+              backgroundColor: colors.surfaceContainerLowest,
+              borderColor: colors.divider,
+              opacity: dialogOpacity,
+              transform: [{ scale: dialogScale }],
+            },
+          ]}
+        >
               {/* Animated Visual Brand Badge */}
               <View
                 style={[
@@ -214,21 +243,22 @@ export function M3Dialog({
                   </Text>
                 </TouchableOpacity>
               </View>
-            </Animated.View>
-          </TouchableWithoutFeedback>
         </Animated.View>
-      </TouchableWithoutFeedback>
+      </View>
     </Modal>
   );
 }
 
 const styles = StyleSheet.create({
-  backdrop: {
+  root: {
     flex: 1,
-    backgroundColor: 'rgba(15, 23, 42, 0.65)',
     alignItems: 'center',
     justifyContent: 'center',
     paddingHorizontal: 24,
+  },
+  backdropOverlay: {
+    ...StyleSheet.absoluteFillObject,
+    backgroundColor: 'rgba(15, 23, 42, 0.65)',
   },
   card: {
     width: '100%',
@@ -239,7 +269,11 @@ const styles = StyleSheet.create({
     paddingBottom: 20,
     alignItems: 'center',
     borderWidth: 1,
-    ...Shadows.dialog,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 10 },
+    shadowOpacity: 0.16,
+    shadowRadius: 20,
+    elevation: 0,
   },
   iconBadge: {
     width: 64,
@@ -278,7 +312,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     paddingHorizontal: 16,
-    ...Shadows.button,
+    elevation: 0,
   },
   btnText: {
     ...Typography.titleSm,

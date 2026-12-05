@@ -1,8 +1,9 @@
 {
   "name": "splitmate",
-  "version": "1.0.35",
+  "version": "1.0.37",
   "main": "index.ts",
   "scripts": {
+    "postinstall": "node scripts/optimize-mlkit.js",
     "start": "expo start",
     "android": "expo run:android",
     "ios": "expo run:ios",

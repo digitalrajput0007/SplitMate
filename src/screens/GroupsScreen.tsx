@@ -16,7 +16,8 @@ import {
 } from 'react-native';
 import { useNavigation } from '@react-navigation/native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { MaterialIcons, Ionicons } from '@expo/vector-icons';
+import MaterialIcons from '@expo/vector-icons/MaterialIcons';
+import Ionicons from '@expo/vector-icons/Ionicons';
 import { Colors, Spacing, BorderRadius, Typography, Shadows } from '../constants/theme';
 import { useTheme } from '../context/ThemeContext';
 import { useDialog } from '../context/DialogContext';
@@ -68,11 +69,25 @@ export default function GroupsScreen() {
   const [joinCodeInput, setJoinCodeInput] = useState('');
   const [includePastExpenses, setIncludePastExpenses] = useState(false);
   const [joiningByCode, setJoiningByCode] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
   const [allUsersMap, setAllUsersMap] = useState<Map<string, UserProfile>>(new Map());
 
   const [ownedExpanded, setOwnedExpanded] = useState(true);
   const [joinedExpanded, setJoinedExpanded] = useState(true);
   const [archivedExpanded, setArchivedExpanded] = useState(false);
+
+  const dynamicTypeOptions = useMemo(() => {
+    const base = [...TYPE_OPTIONS];
+    const seen = new Set(base.map((o) => (o.id ? o.id.toLowerCase() : '__all__')));
+    [...groups, ...archivedGroups].forEach((g) => {
+      const gt = g.groupType?.trim();
+      if (gt && !seen.has(gt.toLowerCase())) {
+        seen.add(gt.toLowerCase());
+        base.push({ id: gt, label: gt, icon: 'label' });
+      }
+    });
+    return base;
+  }, [groups, archivedGroups]);
 
   // Listen to needed user profiles for GroupCard avatars
   React.useEffect(() => {
@@ -233,14 +248,38 @@ export default function GroupsScreen() {
       <View style={[styles.header, { paddingTop: topPadding }]}>
         <View style={styles.headerTitleRow}>
           <Text style={[styles.title, { color: colors.onSurface }]}>Groups</Text>
-          <TouchableOpacity
-            style={[styles.joinCodePill, { backgroundColor: colors.primaryContainer, borderColor: colors.primary + '40' }]}
-            onPress={() => setShowJoinSheet(true)}
-            activeOpacity={0.8}
-          >
-            <MaterialIcons name="link" size={16} color={colors.primary} />
-            <Text style={[styles.joinCodePillText, { color: colors.primary }]}>Join Code</Text>
-          </TouchableOpacity>
+          <View style={styles.headerActionsRow}>
+            <TouchableOpacity
+              style={[styles.joinCodePill, { backgroundColor: colors.primaryContainer, borderColor: colors.primary + '40' }]}
+              onPress={() => setShowJoinSheet(true)}
+              activeOpacity={0.8}
+            >
+              <MaterialIcons name="link" size={15} color={colors.primary} />
+              <Text style={[styles.joinCodePillText, { color: colors.primary }]}>Join</Text>
+            </TouchableOpacity>
+
+            <TouchableOpacity
+              style={[styles.newGroupPill, { backgroundColor: colors.primary }]}
+              onPress={() => navigation.navigate('CreateGroup')}
+              activeOpacity={0.85}
+            >
+              <MaterialIcons name="add" size={16} color={colors.onPrimary} />
+              <Text style={[styles.joinCodePillText, { color: colors.onPrimary }]}>New</Text>
+            </TouchableOpacity>
+
+            <TouchableOpacity
+              style={[
+                styles.headerAccountBtn,
+                { backgroundColor: colors.surfaceContainerLowest, borderColor: colors.divider },
+              ]}
+              onPress={() => navigation.navigate('Account')}
+              activeOpacity={0.75}
+              accessibilityRole="button"
+              accessibilityLabel="Account & Settings"
+            >
+              <MaterialIcons name="person-outline" size={20} color={colors.onSurface} />
+            </TouchableOpacity>
+          </View>
         </View>
 
         <View style={styles.searchRow}>
@@ -284,7 +323,16 @@ export default function GroupsScreen() {
       <ScrollView
         contentContainerStyle={styles.scrollContent}
         refreshControl={
-          <RefreshControl refreshing={false} onRefresh={refreshGroups} tintColor={colors.primary} />
+          <RefreshControl
+            refreshing={refreshing}
+            onRefresh={() => {
+              setRefreshing(true);
+              refreshGroups();
+              setTimeout(() => setRefreshing(false), 650);
+            }}
+            tintColor={colors.primary}
+            colors={[colors.primary]}
+          />
         }
       >
         {loading && groups.length === 0 ? (
@@ -399,21 +447,13 @@ export default function GroupsScreen() {
         )}
       </ScrollView>
 
-      <TouchableOpacity
-        style={[styles.fab, { backgroundColor: colors.primary }]}
-        onPress={() => navigation.navigate('CreateGroup')}
-        activeOpacity={0.85}
-      >
-        <MaterialIcons name="add" size={28} color={colors.onPrimary} />
-      </TouchableOpacity>
-
       <M3BottomSheet
         visible={showTypeSheet}
         onDismiss={() => setShowTypeSheet(false)}
         title="Filter by Group Type"
       >
         <View style={styles.sheetList}>
-          {TYPE_OPTIONS.map((opt) => (
+          {dynamicTypeOptions.map((opt) => (
             <TouchableOpacity
               key={opt.label}
               style={[
@@ -607,6 +647,28 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
+    gap: 8,
+  },
+  headerActionsRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  newGroupPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 3,
+    paddingHorizontal: 11,
+    paddingVertical: 7,
+    borderRadius: BorderRadius.full,
+  },
+  headerAccountBtn: {
+    width: 34,
+    height: 34,
+    borderRadius: 17,
+    borderWidth: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   joinCodePill: {
     flexDirection: 'row',

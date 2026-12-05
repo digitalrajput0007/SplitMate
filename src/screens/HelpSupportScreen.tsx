@@ -10,7 +10,7 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { NativeStackScreenProps } from '@react-navigation/native-stack';
-import { MaterialIcons } from '@expo/vector-icons';
+import MaterialIcons from '@expo/vector-icons/MaterialIcons';
 import { RootStackParamList } from '../navigation/types';
 import { Colors, Spacing, BorderRadius, Typography, Shadows } from '../constants/theme';
 import { useTheme } from '../context/ThemeContext';
@@ -32,8 +32,8 @@ const FAQS = [
     a: 'Yes! All groups, member balance shares, expenses, and recorded settlements are stored in Cloud Firestore and update live in real-time across all group members.',
   },
   {
-    q: 'Can I use non-INR currencies?',
-    a: 'Absolutely! SplitMate automatically detects your region or allows you to select your preferred currency (USD $, EUR €, GBP £, etc.) in App Settings.',
+    q: 'How do recurring bills and Splitwise imports work?',
+    a: 'You can schedule recurring rent or subscription splits and import your existing Splitwise groups and balances directly from the Account tab under Preferences & Tools. SplitMate keeps transactions in Indian Rupee (₹) with native UPI support.',
   },
 ];
 
@@ -103,7 +103,7 @@ export default function HelpSupportScreen({ navigation }: Props) {
 
         <TouchableOpacity
           style={[styles.webFaqBtn, { borderColor: colors.outlineVariant, backgroundColor: colors.surfaceContainerLowest }]}
-          onPress={() => Linking.openURL('https://www.fyndralabs.com/products/splitmate/terms#faq')}
+          onPress={() => Linking.openURL('https://www.fyndralabs.com/products/splitmate#faq')}
           activeOpacity={0.8}
         >
           <MaterialIcons name="open-in-new" size={18} color={colors.primary} />

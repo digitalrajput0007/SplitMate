@@ -11,7 +11,7 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { NativeStackScreenProps } from '@react-navigation/native-stack';
-import { MaterialIcons } from '@expo/vector-icons';
+import MaterialIcons from '@expo/vector-icons/MaterialIcons';
 import { RootStackParamList } from '../navigation/types';
 import { Spacing, Typography } from '../constants/theme';
 import { auth } from '../config/firebase';
@@ -20,7 +20,7 @@ import {
   createRecurringExpenseInFirestore,
   subscribeToGroupDetail,
   subscribeToAcceptedMembers,
-  getAllUsersFromFirestore,
+  incrementCategoryUsageInFirestore,
   GroupData,
   UserProfile,
 } from '../services/firestoreService';
@@ -40,7 +40,7 @@ export default function AddExpenseScreen({ navigation, route }: Props) {
   const { colors } = useTheme();
   const dialog = useDialog();
   const currentUser = auth.currentUser;
-  const { groupId, groupName, initialBillingMonth, autoScanReceipt } = route.params || {};
+  const { groupId, groupName, initialBillingMonth, autoScanReceipt, initialRecurring } = route.params || {};
   const autoScanTriggeredRef = useRef(false);
 
   const [group, setGroup] = useState<GroupData | null>(null);
@@ -124,6 +124,7 @@ export default function AddExpenseScreen({ navigation, route }: Props) {
 
     const unsubGroup = subscribeToGroupDetail(groupId, (data) => {
       if (data) {
+        setGroup(data);
         if (data.createdBy) groupOwnerRef.current = data.createdBy;
       } else {
         const isOwner = groupOwnerRef.current === currentUser?.uid;
@@ -163,6 +164,13 @@ export default function AddExpenseScreen({ navigation, route }: Props) {
   }, [autoScanReceipt, loading]);
 
   const handleSave = async (formData: ExpenseFormData) => {
+    if (group?.isDirectSplit && activeMembers.length < 2) {
+      dialog.showWarning(
+        'Waiting for Acceptance',
+        'Your friend must accept the 1-on-1 invitation before expenses can be added.'
+      );
+      return;
+    }
     setSubmitting(true);
     try {
       await addExpenseToFirestore({
@@ -172,6 +180,10 @@ export default function AddExpenseScreen({ navigation, route }: Props) {
         receiptUrl: receiptUrl,
         receiptMetadata: receiptMetadata,
       });
+
+      if (currentUser?.uid && formData.category) {
+        incrementCategoryUsageInFirestore(currentUser.uid, formData.category).catch(() => {});
+      }
 
       if (formData.recurringConfig?.isRecurring) {
         await createRecurringExpenseInFirestore({
@@ -245,6 +257,7 @@ export default function AddExpenseScreen({ navigation, route }: Props) {
               members={membersForForm}
               initialData={{ paidBy: currentUser?.uid || '', receiptUrl: receiptUrl }}
               initialBillingMonth={initialBillingMonth}
+              initialRecurring={initialRecurring}
               onPickReceipt={() => {
                 pendingScanRef.current = false;
                 setIsPickerVisible(true);

@@ -21,7 +21,7 @@ import { useDialog } from '../context/DialogContext';
 import { verifyOTP, sendOTPEmailHTTP, signOutUser, signUpWithEmail, signInWithEmail, warmUpOTPService, resolveAuthenticatedUser } from '../services/authService';
 import { setUserEmailVerifiedInFirestore } from '../services/firestoreService';
 import { auth } from '../config/firebase';
-import { MaterialIcons } from '@expo/vector-icons';
+import MaterialIcons from '@expo/vector-icons/MaterialIcons';
 import { OTPInputBlocks } from '../components';
 
 type Props = NativeStackScreenProps<RootStackParamList, 'EmailVerificationOTP'>;

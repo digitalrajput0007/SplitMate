@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { View, Text, StyleSheet, TouchableOpacity } from 'react-native';
-import { MaterialIcons, Ionicons } from '@expo/vector-icons';
+import MaterialIcons from '@expo/vector-icons/MaterialIcons';
+import Ionicons from '@expo/vector-icons/Ionicons';
 import { M3BottomSheet } from './M3BottomSheet';
 import { Spacing, BorderRadius, Typography } from '../theme';
 import { useTheme } from '../context/ThemeContext';

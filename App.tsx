@@ -4,7 +4,11 @@ import { View, ActivityIndicator, Text, Platform, StyleSheet, LogBox } from 'rea
 LogBox.ignoreLogs(['Sentry Logger', 'Transport disabled', 'No DSN provided']);
 import { StatusBar } from 'expo-status-bar';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
-import { useFonts, Inter_400Regular, Inter_500Medium, Inter_600SemiBold, Inter_700Bold } from '@expo-google-fonts/inter';
+import { useFonts } from '@expo-google-fonts/inter/useFonts';
+import { Inter_400Regular } from '@expo-google-fonts/inter/400Regular';
+import { Inter_500Medium } from '@expo-google-fonts/inter/500Medium';
+import { Inter_600SemiBold } from '@expo-google-fonts/inter/600SemiBold';
+import { Inter_700Bold } from '@expo-google-fonts/inter/700Bold';
 import AppNavigator from './src/navigation/AppNavigator';
 import { NotificationService } from './src/services/NotificationService';
 import { initializeInterstitialAd } from './src/services/adMobService';
@@ -12,7 +16,8 @@ import { configureGoogleSignIn } from './src/services/authService';
 import { ThemeProvider, useTheme } from './src/context/ThemeContext';
 import { SecurityProvider } from './src/context/SecurityContext';
 import { ErrorBoundary } from './src/components/ErrorBoundary';
-import { MaterialIcons, Ionicons } from '@expo/vector-icons';
+import MaterialIcons from '@expo/vector-icons/MaterialIcons';
+import Ionicons from '@expo/vector-icons/Ionicons';
 
 // 5. Config expo-notifications at the root
 try {

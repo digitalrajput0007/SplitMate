@@ -11,7 +11,7 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { NativeStackScreenProps } from '@react-navigation/native-stack';
-import { MaterialIcons } from '@expo/vector-icons';
+import MaterialIcons from '@expo/vector-icons/MaterialIcons';
 import { RootStackParamList } from '../navigation/types';
 import { Colors, Spacing, BorderRadius, Typography, Shadows } from '../constants/theme';
 import { useTheme } from '../context/ThemeContext';
@@ -29,7 +29,6 @@ export default function NotificationSettingsScreen({ navigation }: Props) {
   const [groupInvites, setGroupInvites] = useState(true);
   const [expenseAlerts, setExpenseAlerts] = useState(true);
   const [settlementReminders, setSettlementReminders] = useState(true);
-  const [monthlyDigest, setMonthlyDigest] = useState(false);
   const [savingKey, setSavingKey] = useState<string | null>(null);
 
   useEffect(() => {
@@ -40,7 +39,6 @@ export default function NotificationSettingsScreen({ navigation }: Props) {
             if (data.preferences.groupInvites !== undefined) setGroupInvites(data.preferences.groupInvites);
             if (data.preferences.expenseAlerts !== undefined) setExpenseAlerts(data.preferences.expenseAlerts);
             if (data.preferences.settlementReminders !== undefined) setSettlementReminders(data.preferences.settlementReminders);
-            if (data.preferences.monthlyDigest !== undefined) setMonthlyDigest(data.preferences.monthlyDigest);
           }
         })
         .catch(() => {
@@ -58,7 +56,6 @@ export default function NotificationSettingsScreen({ navigation }: Props) {
       groupInvites: key === 'groupInvites' ? value : groupInvites,
       expenseAlerts: key === 'expenseAlerts' ? value : expenseAlerts,
       settlementReminders: key === 'settlementReminders' ? value : settlementReminders,
-      monthlyDigest: key === 'monthlyDigest' ? value : monthlyDigest,
     };
 
     try {
@@ -66,6 +63,7 @@ export default function NotificationSettingsScreen({ navigation }: Props) {
     } catch (e) {
       console.log('Failed updating preference:', e);
       setter(!value);
+      dialog.showError('Update Failed', 'Could not save your notification preference. Please try again.');
     } finally {
       setSavingKey(null);
     }
@@ -139,26 +137,6 @@ export default function NotificationSettingsScreen({ navigation }: Props) {
                 onValueChange={(val) => handleToggle('settlementReminders', val, setSettlementReminders)}
                 trackColor={{ false: colors.surfaceContainerHigh, true: colors.primaryContainer }}
                 thumbColor={settlementReminders ? colors.primary : colors.outlineVariant}
-              />
-            )}
-          </View>
-
-          <View style={[styles.divider, { backgroundColor: colors.divider }]} />
-
-          {/* Monthly Digest */}
-          <View style={styles.toggleRow}>
-            <View style={styles.toggleTextCol}>
-              <Text style={[styles.toggleTitle, { color: colors.onSurface }]}>Monthly Summary Digest</Text>
-              <Text style={[styles.toggleSub, { color: colors.onSurfaceVariant }]}>Receive a monthly breakdown of all group spending</Text>
-            </View>
-            {savingKey === 'monthlyDigest' ? (
-              <ActivityIndicator size="small" color={colors.primary} style={{ marginHorizontal: 12 }} />
-            ) : (
-              <Switch
-                value={monthlyDigest}
-                onValueChange={(val) => handleToggle('monthlyDigest', val, setMonthlyDigest)}
-                trackColor={{ false: colors.surfaceContainerHigh, true: colors.primaryContainer }}
-                thumbColor={monthlyDigest ? colors.primary : colors.outlineVariant}
               />
             )}
           </View>

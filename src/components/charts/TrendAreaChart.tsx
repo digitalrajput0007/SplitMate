@@ -1,7 +1,7 @@
 import React, { useMemo } from 'react';
 import { View, Text, StyleSheet, TouchableOpacity, Dimensions } from 'react-native';
 import Svg, { Path, Circle, Line, Defs, LinearGradient, Stop, G, Rect } from 'react-native-svg';
-import { MaterialIcons } from '@expo/vector-icons';
+import MaterialIcons from '@expo/vector-icons/MaterialIcons';
 import { formatCurrency } from '../../services/firestoreService';
 import { Spacing, BorderRadius, Typography, Shadows } from '../../constants/theme';
 import { LightColors } from '../../theme';
@@ -53,14 +53,14 @@ export const TrendAreaChart: React.FC<TrendAreaChartProps> = ({
   const usableWidth = chartWidth - paddingLeft - paddingRight;
   const usableHeight = chartHeight - paddingTop - paddingBottom;
 
-  // Maximum value for scaling (min 1 to avoid / 0)
+  // Maximum value for scaling across both totalSpend and userShare (min 1 to avoid / 0)
   const maxValue = useMemo(() => {
-    const max = Math.max(...data.map((d) => d.totalSpend), 1);
+    const max = Math.max(...data.map((d) => Math.max(d.totalSpend, d.userShare)), 1);
     // Add 10% headroom
     return Math.ceil(max * 1.1);
   }, [data]);
 
-  // Compute (x, y) coordinates for each point
+  // Compute (x, y) coordinates for totalSpend and userShare series
   const points = useMemo(() => {
     if (data.length === 0) return [];
     const stepX = data.length > 1 ? usableWidth / (data.length - 1) : usableWidth / 2;
@@ -68,44 +68,54 @@ export const TrendAreaChart: React.FC<TrendAreaChartProps> = ({
     return data.map((d, i) => {
       const x = paddingLeft + (data.length > 1 ? i * stepX : usableWidth / 2);
       const ratio = Math.min(1, Math.max(0, d.totalSpend / maxValue));
+      const shareRatio = Math.min(1, Math.max(0, d.userShare / maxValue));
       const y = paddingTop + (1 - ratio) * usableHeight;
-      return { x, y, data: d, index: i };
+      const shareY = paddingTop + (1 - shareRatio) * usableHeight;
+      return { x, y, shareY, data: d, index: i };
     });
   }, [data, maxValue, usableWidth, usableHeight, paddingLeft, paddingTop]);
 
-  // Construct smooth cubic Bezier path
-  const { linePath, areaPath } = useMemo(() => {
-    if (points.length === 0) return { linePath: '', areaPath: '' };
-    if (points.length === 1) {
-      const p = points[0];
-      return {
-        linePath: `M ${paddingLeft} ${p.y} L ${chartWidth - paddingRight} ${p.y}`,
-        areaPath: `M ${paddingLeft} ${paddingTop + usableHeight} L ${paddingLeft} ${p.y} L ${chartWidth - paddingRight} ${p.y} L ${chartWidth - paddingRight} ${paddingTop + usableHeight} Z`,
-      };
-    }
-
-    let line = `M ${points[0].x.toFixed(1)} ${points[0].y.toFixed(1)}`;
-
-    for (let i = 0; i < points.length - 1; i++) {
-      const p0 = points[i - 1] || points[i];
-      const p1 = points[i];
-      const p2 = points[i + 1];
-      const p3 = points[i + 2] || p2;
-
+  // Construct smooth cubic Bezier paths for Total Spend & Your Share
+  const { linePath, areaPath, shareLinePath } = useMemo(() => {
+    if (points.length === 0) return { linePath: '', areaPath: '', shareLinePath: '' };
+    const buildCurve = (getY: (p: (typeof points)[number]) => number) => {
+      if (points.length === 1) {
+        const y = getY(points[0]);
+        return `M ${paddingLeft} ${y} L ${chartWidth - paddingRight} ${y}`;
+      }
+      let path = `M ${points[0].x.toFixed(1)} ${getY(points[0]).toFixed(1)}`;
       const baselineY = paddingTop + usableHeight;
-      // Natural cubic spline tension clamped to chart bounds
-      const cp1x = p1.x + (p2.x - p0.x) / 4;
-      const cp1y = Math.min(baselineY, Math.max(paddingTop, p1.y + (p2.y - p0.y) / 4));
-      const cp2x = p2.x - (p3.x - p1.x) / 4;
-      const cp2y = Math.min(baselineY, Math.max(paddingTop, p2.y - (p3.y - p1.y) / 4));
 
-      line += ` C ${cp1x.toFixed(1)} ${cp1y.toFixed(1)}, ${cp2x.toFixed(1)} ${cp2y.toFixed(1)}, ${p2.x.toFixed(1)} ${p2.y.toFixed(1)}`;
-    }
+      for (let i = 0; i < points.length - 1; i++) {
+        const p0 = points[i - 1] || points[i];
+        const p1 = points[i];
+        const p2 = points[i + 1];
+        const p3 = points[i + 2] || p2;
 
+        const y0 = getY(p0);
+        const y1 = getY(p1);
+        const y2 = getY(p2);
+        const y3 = getY(p3);
+
+        const cp1x = p1.x + (p2.x - p0.x) / 4;
+        const cp1y = Math.min(baselineY, Math.max(paddingTop, y1 + (y2 - y0) / 4));
+        const cp2x = p2.x - (p3.x - p1.x) / 4;
+        const cp2y = Math.min(baselineY, Math.max(paddingTop, y2 - (y3 - y1) / 4));
+
+        path += ` C ${cp1x.toFixed(1)} ${cp1y.toFixed(1)}, ${cp2x.toFixed(1)} ${cp2y.toFixed(1)}, ${p2.x.toFixed(1)} ${y2.toFixed(1)}`;
+      }
+      return path;
+    };
+
+    const line = buildCurve((p) => p.y);
+    const shareLine = buildCurve((p) => p.shareY);
     const baselineY = paddingTop + usableHeight;
-    const area = `${line} L ${points[points.length - 1].x.toFixed(1)} ${baselineY.toFixed(1)} L ${points[0].x.toFixed(1)} ${baselineY.toFixed(1)} Z`;
+    const area =
+      points.length === 1
+        ? `M ${paddingLeft} ${baselineY} L ${paddingLeft} ${points[0].y} L ${chartWidth - paddingRight} ${points[0].y} L ${chartWidth - paddingRight} ${baselineY} Z`
+        : `${line} L ${points[points.length - 1].x.toFixed(1)} ${baselineY.toFixed(1)} L ${points[0].x.toFixed(1)} ${baselineY.toFixed(1)} Z`;
 
-    return { linePath: line, areaPath: area };
+    return { linePath: line, areaPath: area, shareLinePath: shareLine };
   }, [points, paddingLeft, paddingRight, paddingTop, usableHeight, chartWidth]);
 
   const selectedPoint = selectedIndex !== null && points[selectedIndex] ? points[selectedIndex] : null;
@@ -258,7 +268,7 @@ export const TrendAreaChart: React.FC<TrendAreaChartProps> = ({
           {/* Gradient Filled Area */}
           {areaPath ? <Path d={areaPath} fill="url(#trendGradient)" /> : null}
 
-          {/* Smooth Stroke Line */}
+          {/* Smooth Stroke Line (Group/Total Spend) */}
           {linePath ? (
             <Path
               d={linePath}
@@ -266,6 +276,19 @@ export const TrendAreaChart: React.FC<TrendAreaChartProps> = ({
               strokeWidth={2.5}
               fill="none"
               strokeLinecap="round"
+            />
+          ) : null}
+
+          {/* Secondary Dashed Line (Your Share) */}
+          {shareLinePath ? (
+            <Path
+              d={shareLinePath}
+              stroke="#10B981"
+              strokeWidth={2}
+              strokeDasharray={[5, 4]}
+              fill="none"
+              strokeLinecap="round"
+              opacity={0.9}
             />
           ) : null}
 
@@ -309,10 +332,32 @@ export const TrendAreaChart: React.FC<TrendAreaChartProps> = ({
                   stroke={isDark ? '#090D16' : '#FFFFFF'}
                   strokeWidth={2}
                 />
+                {isSelected && (
+                  <Circle
+                    cx={pt.x}
+                    cy={pt.shareY}
+                    r={4.5}
+                    fill="#10B981"
+                    stroke={isDark ? '#090D16' : '#FFFFFF'}
+                    strokeWidth={1.5}
+                  />
+                )}
               </G>
             );
           })}
         </Svg>
+      </View>
+
+      {/* Series Legend */}
+      <View style={styles.legendRow}>
+        <View style={styles.legendItem}>
+          <View style={[styles.legendSwatch, { backgroundColor: colors.primary }]} />
+          <Text style={[styles.legendText, { color: colors.onSurfaceVariant }]}>Total Spend</Text>
+        </View>
+        <View style={styles.legendItem}>
+          <View style={[styles.legendDashedSwatch, { borderColor: '#10B981' }]} />
+          <Text style={[styles.legendText, { color: colors.onSurfaceVariant }]}>Your Share</Text>
+        </View>
       </View>
 
       {/* Month Labels Axis */}
@@ -438,6 +483,34 @@ const styles = StyleSheet.create({
   svgWrapper: {
     alignSelf: 'center',
     marginTop: 4,
+  },
+  legendRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'flex-end',
+    gap: 14,
+    paddingHorizontal: 6,
+    marginTop: 2,
+  },
+  legendItem: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+  },
+  legendSwatch: {
+    width: 12,
+    height: 3,
+    borderRadius: 2,
+  },
+  legendDashedSwatch: {
+    width: 12,
+    height: 0,
+    borderTopWidth: 2,
+    borderStyle: 'dashed',
+  },
+  legendText: {
+    fontSize: 10,
+    fontWeight: '600',
   },
   labelsRow: {
     flexDirection: 'row',

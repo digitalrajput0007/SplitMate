@@ -7,13 +7,14 @@ import {
   TouchableOpacity,
   ScrollView,
   Animated,
+  Easing,
   PanResponder,
   Dimensions,
 } from 'react-native';
-import { Typography, BorderRadius, Shadows } from '../theme';
+import { Typography, BorderRadius } from '../theme';
 import { useTheme } from '../context/ThemeContext';
 
-const SCREEN_HEIGHT = Dimensions.get('window').height;
+const SCREEN_HEIGHT = Math.max(Dimensions.get('screen').height, Dimensions.get('window').height);
 
 export interface M3BottomSheetProps {
   visible: boolean;
@@ -28,26 +29,73 @@ export function M3BottomSheet({ visible, onDismiss, onClose, title, children }: 
   const handleClose = onClose || onDismiss || (() => {});
 
   const translateY = useRef(new Animated.Value(SCREEN_HEIGHT)).current;
+  const backdropOpacity = useRef(new Animated.Value(0)).current;
+  const isClosingRef = useRef(false);
+  const hasAnimatedInRef = useRef(false);
+  const showFallbackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const clearShowFallbackTimer = () => {
+    if (showFallbackTimerRef.current) {
+      clearTimeout(showFallbackTimerRef.current);
+      showFallbackTimerRef.current = null;
+    }
+  };
+
+  const animateIn = () => {
+    clearShowFallbackTimer();
+    if (isClosingRef.current || hasAnimatedInRef.current) return;
+    hasAnimatedInRef.current = true;
+
+    Animated.parallel([
+      Animated.timing(backdropOpacity, {
+        toValue: 1,
+        duration: 180,
+        easing: Easing.out(Easing.cubic),
+        useNativeDriver: true,
+      }),
+      Animated.timing(translateY, {
+        toValue: 0,
+        duration: 210,
+        easing: Easing.out(Easing.cubic),
+        useNativeDriver: true,
+      }),
+    ]).start();
+  };
 
   useEffect(() => {
     if (visible) {
-      Animated.spring(translateY, {
-        toValue: 0,
-        useNativeDriver: true,
-        bounciness: 4,
-        speed: 14,
-      }).start();
+      isClosingRef.current = false;
+      hasAnimatedInRef.current = false;
+      clearShowFallbackTimer();
+      showFallbackTimerRef.current = setTimeout(animateIn, 60);
     } else {
+      clearShowFallbackTimer();
+      translateY.stopAnimation();
+      backdropOpacity.stopAnimation();
       translateY.setValue(SCREEN_HEIGHT);
+      backdropOpacity.setValue(0);
+      hasAnimatedInRef.current = false;
+      isClosingRef.current = false;
     }
+    return clearShowFallbackTimer;
   }, [visible]);
 
   const dismissWithAnimation = () => {
-    Animated.timing(translateY, {
-      toValue: SCREEN_HEIGHT,
-      duration: 220,
-      useNativeDriver: true,
-    }).start(() => {
+    if (isClosingRef.current) return;
+    isClosingRef.current = true;
+    Animated.parallel([
+      Animated.timing(backdropOpacity, {
+        toValue: 0,
+        duration: 160,
+        useNativeDriver: true,
+      }),
+      Animated.timing(translateY, {
+        toValue: SCREEN_HEIGHT,
+        duration: 180,
+        useNativeDriver: true,
+      }),
+    ]).start(() => {
+      isClosingRef.current = false;
       handleClose();
     });
   };
@@ -80,12 +128,15 @@ export function M3BottomSheet({ visible, onDismiss, onClose, title, children }: 
   if (!visible) return null;
 
   return (
-    <Modal visible={visible} transparent animationType="none" onRequestClose={dismissWithAnimation}>
-      <TouchableOpacity
-        style={styles.backdrop}
-        activeOpacity={1}
-        onPress={dismissWithAnimation}
-      >
+    <Modal visible={visible} transparent animationType="none" onShow={animateIn} onRequestClose={dismissWithAnimation} statusBarTranslucent>
+      <View style={styles.root} collapsable={false}>
+        <TouchableOpacity
+          style={StyleSheet.absoluteFill}
+          activeOpacity={1}
+          onPress={dismissWithAnimation}
+        >
+          <Animated.View style={[styles.backdropOverlay, { opacity: backdropOpacity }]} />
+        </TouchableOpacity>
         <Animated.View
           style={[
             styles.sheet,
@@ -107,16 +158,19 @@ export function M3BottomSheet({ visible, onDismiss, onClose, title, children }: 
             {children}
           </ScrollView>
         </Animated.View>
-      </TouchableOpacity>
+      </View>
     </Modal>
   );
 }
 
 const styles = StyleSheet.create({
-  backdrop: {
+  root: {
     flex: 1,
-    backgroundColor: 'rgba(0,0,0,0.5)',
     justifyContent: 'flex-end',
+  },
+  backdropOverlay: {
+    ...StyleSheet.absoluteFillObject,
+    backgroundColor: 'rgba(0,0,0,0.5)',
   },
   sheet: {
     borderTopLeftRadius: BorderRadius.xl,
@@ -125,7 +179,11 @@ const styles = StyleSheet.create({
     paddingHorizontal: 20,
     paddingBottom: 34,
     maxHeight: '82%',
-    ...Shadows.dialog,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: -4 },
+    shadowOpacity: 0.14,
+    shadowRadius: 16,
+    elevation: 0,
   },
   dragHeaderArea: {
     width: '100%',

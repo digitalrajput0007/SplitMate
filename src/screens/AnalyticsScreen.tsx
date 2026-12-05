@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import {
   View,
   Text,
@@ -10,7 +10,7 @@ import {
   Dimensions,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { MaterialIcons } from '@expo/vector-icons';
+import MaterialIcons from '@expo/vector-icons/MaterialIcons';
 import { useNavigation, useRoute } from '@react-navigation/native';
 import { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { collection, query, where, onSnapshot } from 'firebase/firestore';
@@ -92,6 +92,14 @@ const MEMBER_PALETTE = [
   '#E11D48', // Rose
 ];
 
+function getCustomCategoryColor(key: string): string {
+  let hash = 0;
+  for (let i = 0; i < key.length; i++) {
+    hash = (hash * 31 + key.charCodeAt(i)) >>> 0;
+  }
+  return MEMBER_PALETTE[hash % MEMBER_PALETTE.length];
+}
+
 function normalizeCategory(rawCat: string = ''): { key: string; label: string; icon: string; color: string } {
   const clean = rawCat.toLowerCase().trim();
   if (clean.includes('food') || clean.includes('🍕') || clean.includes('dining')) return { key: 'food', ...CATEGORY_META['food'] };
@@ -100,7 +108,45 @@ function normalizeCategory(rawCat: string = ''): { key: string; label: string; i
   if (clean.includes('fun') || clean.includes('🎬') || clean.includes('movie') || clean.includes('party')) return { key: 'fun', ...CATEGORY_META['fun'] };
   if (clean.includes('shop') || clean.includes('🛒') || clean.includes('grocer')) return { key: 'shopping', ...CATEGORY_META['shopping'] };
   if (clean.includes('health') || clean.includes('💊') || clean.includes('med')) return { key: 'health', ...CATEGORY_META['health'] };
-  return { key: 'other', ...CATEGORY_META['other'] };
+
+  const stripped = rawCat
+    .replace(/^[\p{Emoji_Presentation}\p{Extended_Pictographic}\uFE0F\u200D]+\s*/u, '')
+    .trim();
+  if (!stripped || stripped.toLowerCase() === 'other') {
+    return { key: 'other', ...CATEGORY_META['other'] };
+  }
+
+  const key = `custom:${stripped.toLowerCase()}`;
+  return {
+    key,
+    label: stripped,
+    icon: 'label',
+    color: getCustomCategoryColor(key),
+  };
+}
+
+function isExpenseExcludedForUser(
+  exp: ExpenseData,
+  group: GroupData | undefined,
+  uid: string
+): boolean {
+  if (!uid || !group) return false;
+  const joinedAt = group.membersJoinedAt?.[uid];
+  const includeExisting = group.memberExistingExpensesPreference?.[uid] ?? true;
+  if (includeExisting || !joinedAt) return false;
+  const expTime = exp.createdAt?.seconds
+    ? exp.createdAt.seconds * 1000
+    : parseFirestoreDate(exp.createdAt, exp.date).getTime();
+  return expTime < joinedAt;
+}
+
+function formatMonthKeyShort(monthKey: string): string {
+  const [yStr, mStr] = monthKey.split('-');
+  const y = Number(yStr);
+  const m = Number(mStr);
+  if (!y || !m) return monthKey;
+  const names = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  return `${names[m - 1] || ''} ${y}`.trim();
 }
 
 export default function AnalyticsScreen() {
@@ -137,8 +183,18 @@ export default function AnalyticsScreen() {
   const [allSettlements, setAllSettlements] = useState<SettlementData[]>([]);
   const [groupMembers, setGroupMembers] = useState<UserProfile[]>([]);
   const [allUsersMap, setAllUsersMap] = useState<Map<string, UserProfile>>(new Map());
+  const profileUnsubsRef = useRef<Map<string, () => void>>(new Map());
   const [expensesLoading, setExpensesLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
+
+  // Clean up all profile listeners strictly on unmount
+  useEffect(() => {
+    const unsubsMap = profileUnsubsRef.current;
+    return () => {
+      unsubsMap.forEach((u) => u());
+      unsubsMap.clear();
+    };
+  }, []);
 
   // Group Map for quick lookup
   const groupMap = useMemo(() => {
@@ -199,9 +255,8 @@ export default function AnalyticsScreen() {
       }
     });
 
-    const unsubs: (() => void)[] = [];
     uidsToFetch.forEach((uid) => {
-      if (!allUsersMap.has(uid)) {
+      if (!profileUnsubsRef.current.has(uid)) {
         const unsub = subscribeToUserProfile(uid, (profile) => {
           if (profile) {
             setAllUsersMap((prev) => {
@@ -211,14 +266,10 @@ export default function AnalyticsScreen() {
             });
           }
         });
-        unsubs.push(unsub);
+        profileUnsubsRef.current.set(uid, unsub);
       }
     });
-
-    return () => {
-      unsubs.forEach((u) => u());
-    };
-  }, [activeGroups, allExpenses, allUsersMap]);
+  }, [activeGroups, allExpenses]);
 
   // Always subscribe to expenses and settlements across all active groups
   useEffect(() => {
@@ -359,12 +410,7 @@ export default function AnalyticsScreen() {
 
     filteredExpenses.forEach((exp) => {
       const group = groupMap.get(exp.groupId);
-      const joinedAt = group?.membersJoinedAt?.[currentUid];
-      const includeExisting = group?.memberExistingExpensesPreference?.[currentUid] ?? true;
-      const expTime = exp.createdAt?.seconds
-        ? exp.createdAt.seconds * 1000
-        : parseFirestoreDate(exp.createdAt, exp.date).getTime();
-      const isExcludedPreJoin = !includeExisting && joinedAt && expTime < joinedAt;
+      const isExcludedPreJoin = isExpenseExcludedForUser(exp, group, currentUid);
 
       const effectiveSplits = getEffectiveSplitDetails(exp, group);
       const expAmount = Number(exp.amount) || 0;
@@ -496,12 +542,7 @@ export default function AnalyticsScreen() {
       const splits = getEffectiveSplitDetails(exp, group);
 
       Object.entries(splits).forEach(([mUid, splitAmt]) => {
-        const joinedAt = group?.membersJoinedAt?.[mUid];
-        const includeExisting = group?.memberExistingExpensesPreference?.[mUid] ?? true;
-        const expTime = exp.createdAt?.seconds
-          ? exp.createdAt.seconds * 1000
-          : parseFirestoreDate(exp.createdAt, exp.date).getTime();
-        const isExcludedPreJoin = !includeExisting && joinedAt && expTime < joinedAt;
+        const isExcludedPreJoin = isExpenseExcludedForUser(exp, group, mUid);
 
         if (!isExcludedPreJoin && Number(splitAmt) > 0) {
           const name = resolveMemberName(mUid, 'Member');
@@ -566,6 +607,10 @@ export default function AnalyticsScreen() {
     allUsersMap,
   ]);
 
+  const memberDonutTotal = useMemo(() => {
+    return memberDonutData.reduce((sum, item) => sum + item.value, 0);
+  }, [memberDonutData]);
+
   // Monthly trends (6M or 12M view)
   const monthlyTrends = useMemo((): MonthlyTrendItem[] => {
     const now = new Date();
@@ -593,12 +638,7 @@ export default function AnalyticsScreen() {
 
       const bMonth = getExpenseBillingMonth(exp);
       const group = groupMap.get(exp.groupId);
-      const joinedAt = group?.membersJoinedAt?.[currentUid];
-      const includeExisting = group?.memberExistingExpensesPreference?.[currentUid] ?? true;
-      const expTime = exp.createdAt?.seconds
-        ? exp.createdAt.seconds * 1000
-        : parseFirestoreDate(exp.createdAt, exp.date).getTime();
-      const isExcludedPreJoin = !includeExisting && joinedAt && expTime < joinedAt;
+      const isExcludedPreJoin = isExpenseExcludedForUser(exp, group, currentUid);
 
       const splits = getEffectiveSplitDetails(exp, group);
       const expAmount = Number(exp.amount) || 0;
@@ -642,16 +682,26 @@ export default function AnalyticsScreen() {
 
   // Category breakdown
   const categoryBreakdown = useMemo((): CategorySummary[] => {
-    const catMap = new Map<string, { total: number; userShare: number }>();
+    const catMap = new Map<
+      string,
+      { total: number; userShare: number; label: string; icon: string; color: string }
+    >();
 
     filteredExpenses.forEach((exp) => {
       const norm = normalizeCategory(exp.category);
-      const existing = catMap.get(norm.key) || { total: 0, userShare: 0 };
+      const existing = catMap.get(norm.key) || {
+        total: 0,
+        userShare: 0,
+        label: norm.label,
+        icon: norm.icon,
+        color: norm.color,
+      };
       const group = groupMap.get(exp.groupId);
+      const isExcludedPreJoin = isExpenseExcludedForUser(exp, group, currentUid);
       const splits = getEffectiveSplitDetails(exp, group);
 
       existing.total += Number(exp.amount) || 0;
-      if (splits[currentUid]) {
+      if (!isExcludedPreJoin && splits[currentUid]) {
         existing.userShare += Number(splits[currentUid]) || 0;
       }
       catMap.set(norm.key, existing);
@@ -661,13 +711,12 @@ export default function AnalyticsScreen() {
     const result: CategorySummary[] = [];
 
     catMap.forEach((val, key) => {
-      const meta = CATEGORY_META[key] || CATEGORY_META['other'];
       const pct = Math.round((val.total / totalAllCategories) * 100);
       result.push({
         category: key,
-        label: meta.label,
-        icon: meta.icon,
-        color: meta.color,
+        label: val.label,
+        icon: val.icon,
+        color: val.color,
         totalAmount: Math.round(val.total * 100) / 100,
         userShare: Math.round(val.userShare * 100) / 100,
         percentage: pct,
@@ -761,8 +810,9 @@ export default function AnalyticsScreen() {
       if (item) {
         item.totalSpend += Number(exp.amount) || 0;
         const group = groupMap.get(exp.groupId);
+        const isExcludedPreJoin = isExpenseExcludedForUser(exp, group, currentUid);
         const splits = getEffectiveSplitDetails(exp, group);
-        if (splits[currentUid]) {
+        if (!isExcludedPreJoin && splits[currentUid]) {
           item.userShare += Number(splits[currentUid]) || 0;
         }
       }
@@ -791,14 +841,46 @@ export default function AnalyticsScreen() {
     allUsersMap,
   ]);
 
-  // Top 3 highest expenses in selected group & period
+  const hasHistoricalSpending = useMemo(
+    () => monthlyTrends.some((m) => m.totalSpend > 0),
+    [monthlyTrends]
+  );
+
+  const periodLabel = useMemo(() => {
+    switch (dateFilter) {
+      case 'this_month':
+        return formatMonthKeyShort(currentMonthKey);
+      case 'last_month':
+        return formatMonthKeyShort(lastMonthKey);
+      case 'last_3_months':
+        return 'Last 3 Months';
+      case 'all_time':
+      default:
+        return 'All Time';
+    }
+  }, [dateFilter, currentMonthKey, lastMonthKey]);
+
+  const quickInsightText = useMemo(() => {
+    if (filteredExpenses.length === 0) return null;
+    const avg = Math.round(overviewMetrics.totalSpending / filteredExpenses.length);
+    const topCat = categoryBreakdown[0];
+    if (dateFilter === 'this_month' && monthComparison && monthComparison.prevVal > 0 && monthComparison.direction !== 'flat') {
+      const verb = monthComparison.direction === 'up' ? 'higher' : 'lower';
+      return `${monthComparison.changePercent}% ${verb} vs last month • Top: ${topCat ? `${topCat.label} (${topCat.percentage}%)` : '—'}`;
+    }
+    if (topCat) {
+      return `Top category: ${topCat.label} (${topCat.percentage}%) • Avg ${formatCurrency(avg)} / expense`;
+    }
+    return `Avg ${formatCurrency(avg)} per expense`;
+  }, [filteredExpenses.length, overviewMetrics.totalSpending, categoryBreakdown, dateFilter, monthComparison]);
+
+  // Top 5 highest expenses in selected scope, period, and optional selected category
   const topExpenses = useMemo(() => {
-    if (selectedGroupId === 'all') return [];
     return [...filteredExpenses]
-      .filter((exp) => exp.groupId === selectedGroupId)
+      .filter((exp) => !selectedCategoryKey || normalizeCategory(exp.category).key === selectedCategoryKey)
       .sort((a, b) => (Number(b.amount) || 0) - (Number(a.amount) || 0))
-      .slice(0, 3);
-  }, [selectedGroupId, filteredExpenses]);
+      .slice(0, 5);
+  }, [filteredExpenses, selectedCategoryKey]);
 
   const onRefresh = useCallback(() => {
     setRefreshing(true);
@@ -826,6 +908,28 @@ export default function AnalyticsScreen() {
   const handleSelectGroupFilter = (gId: string) => {
     setSelectedGroupId(gId);
     setSelectedMemberId(null);
+    setSelectedCategoryKey(null);
+    setSelectedMonthIndex(null);
+  };
+
+  const handleSelectDateFilter = (nextFilter: DateRangeFilter) => {
+    setDateFilter(nextFilter);
+    setSelectedMemberId(null);
+    setSelectedCategoryKey(null);
+    setSelectedMonthIndex(null);
+  };
+
+  const handleNetBalancePress = () => {
+    if (overviewMetrics.netBalance === 0) return;
+    if (selectedGroupId !== 'all') {
+      const group = groupMap.get(selectedGroupId);
+      navigation.navigate('GroupDetail', {
+        groupId: selectedGroupId,
+        groupName: group?.name || 'Group',
+      });
+    } else {
+      (navigation as any).navigate('MainTabs', { screen: 'GroupsTab' });
+    }
   };
 
   return (
@@ -856,8 +960,8 @@ export default function AnalyticsScreen() {
             )}
             <View>
               <Text style={[styles.screenTitle, { color: colors.onSurface }]}>Analytics</Text>
-              <Text style={[styles.screenSubtitle, { color: colors.onSurfaceVariant }]}>
-                Insights & Spending Breakdown
+              <Text style={[styles.screenSubtitle, { color: colors.onSurfaceVariant }]} numberOfLines={1}>
+                {periodLabel} • {selectedGroupId === 'all' ? 'All Groups' : (groupMap.get(selectedGroupId)?.name || 'Group')}
               </Text>
             </View>
           </View>
@@ -870,7 +974,16 @@ export default function AnalyticsScreen() {
               accessibilityRole="button"
               accessibilityLabel="Download Financial Report"
             >
-              <MaterialIcons name="file-download" size={22} color={colors.primary} />
+              <MaterialIcons name="file-download" size={21} color={colors.primary} />
+            </TouchableOpacity>
+            <TouchableOpacity
+              style={[styles.headerActionBtn, { backgroundColor: colors.surfaceContainerLow, borderWidth: 1, borderColor: colors.divider }]}
+              onPress={() => navigation.navigate('Account')}
+              activeOpacity={0.7}
+              accessibilityRole="button"
+              accessibilityLabel="Account & Settings"
+            >
+              <MaterialIcons name="person-outline" size={21} color={colors.onSurface} />
             </TouchableOpacity>
           </View>
         </View>
@@ -978,7 +1091,7 @@ export default function AnalyticsScreen() {
                     },
                   ],
                 ]}
-                onPress={() => setDateFilter(item.id)}
+                onPress={() => handleSelectDateFilter(item.id)}
                 activeOpacity={0.7}
               >
                 <Text
@@ -1007,7 +1120,7 @@ export default function AnalyticsScreen() {
       ) : (
         <ScrollView
           style={styles.scrollArea}
-          contentContainerStyle={[styles.scrollContent, { paddingBottom: insets.bottom + 90 }]}
+          contentContainerStyle={[styles.scrollContent, { paddingBottom: insets.bottom + 110 }]}
           showsVerticalScrollIndicator={false}
           refreshControl={
             <RefreshControl
@@ -1089,7 +1202,10 @@ export default function AnalyticsScreen() {
             </View>
 
             {/* Card 4: Net Balance */}
-            <View
+            <TouchableOpacity
+              activeOpacity={overviewMetrics.netBalance !== 0 ? 0.75 : 1}
+              disabled={overviewMetrics.netBalance === 0}
+              onPress={handleNetBalancePress}
               style={[
                 styles.metricCard,
                 {
@@ -1161,55 +1277,133 @@ export default function AnalyticsScreen() {
                 ]}
               >
                 {overviewMetrics.netBalance > 0
-                  ? 'You are owed'
+                  ? 'You are owed →'
                   : overviewMetrics.netBalance < 0
-                  ? 'You owe'
+                  ? 'You owe • Settle →'
                   : 'Settled up'}
               </Text>
-            </View>
+            </TouchableOpacity>
           </View>
 
+          {/* Compact Quick Insight Strip */}
+          {quickInsightText && (
+            <View
+              style={[
+                styles.insightStrip,
+                { backgroundColor: colors.primary + '12', borderColor: colors.primary + '30' },
+              ]}
+            >
+              <MaterialIcons name="auto-awesome" size={16} color={colors.primary} />
+              <Text style={[styles.insightStripText, { color: colors.onSurface }]} numberOfLines={2}>
+                {quickInsightText}
+              </Text>
+            </View>
+          )}
 
           {/* Empty State Banner if no expenses in range */}
           {filteredExpenses.length === 0 ? (
-            <View
-              style={[
-                styles.emptyContainer,
-                { backgroundColor: colors.surfaceContainerLowest, borderColor: colors.divider },
-              ]}
-            >
-              <View style={[styles.emptyIconCircle, { backgroundColor: colors.primary + '18' }]}>
-                <MaterialIcons name="insights" size={36} color={colors.primary} />
-              </View>
-              <Text style={[styles.emptyTitle, { color: colors.onSurface }]}>
-                No expenses in this period
-              </Text>
-              <Text style={[styles.emptySubtitle, { color: colors.onSurfaceVariant }]}>
-                {selectedGroupId !== 'all'
-                  ? 'Add your first expense to this group to see interactive member breakdowns, category charts, and spending trends.'
-                  : 'Record expenses across your groups to unlock monthly trends, member contributions, and category breakdowns.'}
-              </Text>
-              <TouchableOpacity
-                style={[styles.emptyAddBtn, { backgroundColor: colors.primary }]}
-                onPress={handleAddExpense}
-                activeOpacity={0.8}
+            <>
+              <View
+                style={[
+                  styles.emptyContainer,
+                  { backgroundColor: colors.surfaceContainerLowest, borderColor: colors.divider },
+                ]}
               >
-                <MaterialIcons
-                  name="add"
-                  size={18}
-                  color={colors.onPrimary}
-                  style={{ marginRight: 6 }}
-                />
-                <Text style={[styles.emptyAddBtnText, { color: colors.onPrimary }]}>
-                  Add Expense
+                <View style={[styles.emptyIconCircle, { backgroundColor: colors.primary + '18' }]}>
+                  <MaterialIcons name="insights" size={32} color={colors.primary} />
+                </View>
+                <Text style={[styles.emptyTitle, { color: colors.onSurface }]}>
+                  No expenses in {periodLabel}
                 </Text>
-              </TouchableOpacity>
-            </View>
+                <Text style={[styles.emptySubtitle, { color: colors.onSurfaceVariant }]}>
+                  {selectedGroupId !== 'all'
+                    ? 'Add an expense to this group or switch the time range to inspect past activity.'
+                    : 'Record expenses in your groups or check a broader time period below.'}
+                </Text>
+                <View style={styles.emptyActionsRow}>
+                  <TouchableOpacity
+                    style={[styles.emptyAddBtn, { backgroundColor: colors.primary }]}
+                    onPress={handleAddExpense}
+                    activeOpacity={0.8}
+                  >
+                    <MaterialIcons
+                      name="add"
+                      size={18}
+                      color={colors.onPrimary}
+                      style={{ marginRight: 6 }}
+                    />
+                    <Text style={[styles.emptyAddBtnText, { color: colors.onPrimary }]}>
+                      Add Expense
+                    </Text>
+                  </TouchableOpacity>
+                  {dateFilter !== 'all_time' && (
+                    <TouchableOpacity
+                      style={[
+                        styles.emptySecondaryBtn,
+                        { borderColor: colors.divider, backgroundColor: colors.surfaceContainerLow },
+                      ]}
+                      onPress={() => handleSelectDateFilter('all_time')}
+                      activeOpacity={0.8}
+                    >
+                      <Text style={[styles.emptySecondaryBtnText, { color: colors.onSurface }]}>
+                        View All Time
+                      </Text>
+                    </TouchableOpacity>
+                  )}
+                </View>
+              </View>
+
+              {/* Keep 6M/12M Trend visible even on empty current month */}
+              {hasHistoricalSpending && (
+                <View
+                  style={[
+                    styles.sectionCard,
+                    { backgroundColor: colors.surfaceContainerLowest, borderColor: colors.divider },
+                  ]}
+                >
+                  <TrendAreaChart
+                    data={monthlyTrends}
+                    viewMonths={trendViewMonths}
+                    onChangeViewMonths={setTrendViewMonths}
+                    selectedIndex={selectedMonthIndex}
+                    onSelectIndex={setSelectedMonthIndex}
+                    colors={colors}
+                    isDark={isDark}
+                    monthComparison={monthComparison}
+                  />
+                </View>
+              )}
+
+              {/* Keep Group Comparison visible in All Groups view */}
+              {selectedGroupId === 'all' && activeGroups.length > 0 && (
+                <View
+                  style={[
+                    styles.sectionCard,
+                    { backgroundColor: colors.surfaceContainerLowest, borderColor: colors.divider },
+                  ]}
+                >
+                  <View style={styles.sectionHeaderRow}>
+                    <View>
+                      <Text style={[styles.sectionTitle, { color: colors.onSurface }]}>
+                        Group Spending Comparison
+                      </Text>
+                      <Text style={[styles.sectionSubtitle, { color: colors.onSurfaceVariant }]}>
+                        Tap any group to inspect its breakdown
+                      </Text>
+                    </View>
+                  </View>
+
+                  <HorizontalBarChart
+                    data={allGroupsBreakdown}
+                    colors={colors}
+                    isDark={isDark}
+                    onSelectGroup={handleSelectGroupFilter}
+                  />
+                </View>
+              )}
+            </>
           ) : (
             <>
-              {/* Banner Ad Slot above Member Spending Breakdown */}
-              <BannerAdSlot style={{ marginVertical: Spacing.sm }} />
-
               {/* 4. Priority Feature: Member Spending Breakdown Donut Chart */}
               <View
                 style={[
@@ -1298,7 +1492,7 @@ export default function AnalyticsScreen() {
                 {/* Donut Chart */}
                 <InteractiveDonutChart
                   data={memberDonutData}
-                  totalValue={overviewMetrics.totalSpending}
+                  totalValue={memberDonutTotal || overviewMetrics.totalSpending}
                   centerTitle={memberViewMode === 'paid' ? 'Total Paid' : 'Total Share'}
                   centerSubtitle={`${memberDonutData.length} ${memberDonutData.length === 1 ? 'member' : 'members'}`}
                   selectedId={selectedMemberId}
@@ -1307,6 +1501,9 @@ export default function AnalyticsScreen() {
                   isDark={isDark}
                 />
               </View>
+
+              {/* Banner Ad Slot positioned cleanly below primary Member Breakdown */}
+              <BannerAdSlot style={{ marginVertical: Spacing.xs }} />
 
               {/* 5. Monthly Spending Trend (Area / Line Chart) */}
               <View
@@ -1340,7 +1537,7 @@ export default function AnalyticsScreen() {
                       Category Breakdown
                     </Text>
                     <Text style={[styles.sectionSubtitle, { color: colors.onSurfaceVariant }]}>
-                      Spending distribution by activity
+                      Tap a slice to filter top expenses below
                     </Text>
                   </View>
                   <Text style={[styles.categoryCount, { color: colors.onSurfaceVariant }]}>
@@ -1361,33 +1558,8 @@ export default function AnalyticsScreen() {
                 />
               </View>
 
-              {/* 7. Group Spending Comparison (Horizontal Bar Chart) */}
-              <View
-                style={[
-                  styles.sectionCard,
-                  { backgroundColor: colors.surfaceContainerLowest, borderColor: colors.divider },
-                ]}
-              >
-                <View style={styles.sectionHeaderRow}>
-                  <View>
-                    <Text style={[styles.sectionTitle, { color: colors.onSurface }]}>
-                      Group Spending Comparison
-                    </Text>
-                    <Text style={[styles.sectionSubtitle, { color: colors.onSurfaceVariant }]}>
-                      Total spending vs your share across groups
-                    </Text>
-                  </View>
-                </View>
-
-                <HorizontalBarChart
-                  data={allGroupsBreakdown}
-                  colors={colors}
-                  isDark={isDark}
-                />
-              </View>
-
-              {/* Top Expenses (for selected individual group) */}
-              {selectedGroupId !== 'all' && topExpenses.length > 0 && (
+              {/* 7. Group Spending Comparison (All Groups scope only, tappable drill-down) */}
+              {selectedGroupId === 'all' && (
                 <View
                   style={[
                     styles.sectionCard,
@@ -1397,17 +1569,69 @@ export default function AnalyticsScreen() {
                   <View style={styles.sectionHeaderRow}>
                     <View>
                       <Text style={[styles.sectionTitle, { color: colors.onSurface }]}>
+                        Group Spending Comparison
+                      </Text>
+                      <Text style={[styles.sectionSubtitle, { color: colors.onSurfaceVariant }]}>
+                        Tap any group to inspect its detailed breakdown
+                      </Text>
+                    </View>
+                  </View>
+
+                  <HorizontalBarChart
+                    data={allGroupsBreakdown}
+                    colors={colors}
+                    isDark={isDark}
+                    onSelectGroup={handleSelectGroupFilter}
+                  />
+                </View>
+              )}
+
+              {/* 8. Top Expenses (both All Groups & Individual Group, filters by selected category) */}
+              {topExpenses.length > 0 && (
+                <View
+                  style={[
+                    styles.sectionCard,
+                    { backgroundColor: colors.surfaceContainerLowest, borderColor: colors.divider },
+                  ]}
+                >
+                  <View style={styles.sectionHeaderRow}>
+                    <View style={{ flex: 1, marginRight: Spacing.xs }}>
+                      <Text style={[styles.sectionTitle, { color: colors.onSurface }]}>
                         Top Expenses
                       </Text>
                       <Text style={[styles.sectionSubtitle, { color: colors.onSurfaceVariant }]}>
-                        Highest recorded amounts in this period
+                        Highest amounts in {periodLabel}
                       </Text>
                     </View>
+                    {selectedCategoryKey && (
+                      <TouchableOpacity
+                        style={[
+                          styles.clearCategoryChip,
+                          {
+                            backgroundColor: colors.primary + '16',
+                            borderColor: colors.primary + '40',
+                          },
+                        ]}
+                        onPress={() => setSelectedCategoryKey(null)}
+                        activeOpacity={0.75}
+                      >
+                        <Text style={[styles.clearCategoryText, { color: colors.primary }]}>
+                          {categoryBreakdown.find((c) => c.category === selectedCategoryKey)?.label ||
+                            CATEGORY_META[selectedCategoryKey]?.label ||
+                            selectedCategoryKey}{' '}
+                          ×
+                        </Text>
+                      </TouchableOpacity>
+                    )}
                   </View>
 
                   <View style={styles.topExpenseList}>
                     {topExpenses.map((exp, idx) => {
                       const norm = normalizeCategory(exp.category);
+                      const expGroupName =
+                        selectedGroupId === 'all'
+                          ? groupMap.get(exp.groupId)?.name
+                          : undefined;
                       return (
                         <TouchableOpacity
                           key={exp.expenseId || String(idx)}
@@ -1447,7 +1671,9 @@ export default function AnalyticsScreen() {
                                   styles.topExpenseMeta,
                                   { color: colors.onSurfaceVariant },
                                 ]}
+                                numberOfLines={1}
                               >
+                                {expGroupName ? `${expGroupName} • ` : ''}
                                 Paid by{' '}
                                 {exp.paidByName ||
                                   (exp.paidBy === currentUid ? 'You' : 'Member')}{' '}
@@ -1672,6 +1898,50 @@ const styles = StyleSheet.create({
   emptyAddBtnText: {
     fontWeight: '700',
     fontSize: 13,
+  },
+  emptyActionsRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    flexWrap: 'wrap',
+    gap: Spacing.sm,
+    marginTop: Spacing.xs,
+  },
+  emptySecondaryBtn: {
+    paddingHorizontal: Spacing.md,
+    paddingVertical: 10,
+    borderRadius: BorderRadius.full,
+    borderWidth: 1,
+    marginTop: Spacing.sm,
+  },
+  emptySecondaryBtnText: {
+    fontWeight: '600',
+    fontSize: 13,
+  },
+  insightStrip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: Spacing.xs + 2,
+    paddingHorizontal: Spacing.sm + 4,
+    paddingVertical: Spacing.sm,
+    borderRadius: BorderRadius.lg,
+    borderWidth: 1,
+  },
+  insightStripText: {
+    flex: 1,
+    fontSize: 12,
+    fontWeight: '600',
+    lineHeight: 17,
+  },
+  clearCategoryChip: {
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    borderRadius: 12,
+    borderWidth: 1,
+  },
+  clearCategoryText: {
+    fontSize: 11,
+    fontWeight: '700',
   },
   sectionCard: {
     padding: Spacing.md,

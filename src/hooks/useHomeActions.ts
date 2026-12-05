@@ -1,7 +1,6 @@
 import { useState, useEffect, useMemo } from 'react';
 import {
   subscribeToPendingInvitations,
-  subscribeUserBalanceSummary,
   subscribeToUserPendingSettlements,
   subscribeToNotifications,
   GroupInvitation,
@@ -9,6 +8,7 @@ import {
   AppNotification,
   UserBalanceSummary
 } from '../services/firestoreService';
+import { getHomeCacheSnapshot, subscribeHomeData } from '../services/homeDataCache';
 import { auth } from '../config/firebase';
 
 export type HomePriorityState =
@@ -29,38 +29,48 @@ export interface HomeActionState {
 
 export function useHomeActions(groupCount: number) {
   const currentUser = auth.currentUser;
+  const uid = currentUser?.uid;
+  const initialSnap = getHomeCacheSnapshot(uid);
+
   const [invites, setInvites] = useState<GroupInvitation[]>([]);
   const [reminders, setReminders] = useState<AppNotification[]>([]);
   const [pendingConfirmations, setPendingConfirmations] = useState<SettlementData[]>([]);
-  const [balance, setBalance] = useState<UserBalanceSummary>({ totalBalance: 0, youAreOwed: 0, youOwe: 0 });
-  const [loading, setLoading] = useState(true);
+  const [balance, setBalance] = useState<UserBalanceSummary>(initialSnap.balanceSummary);
+  const [loading, setLoading] = useState<boolean>(uid ? !initialSnap.balanceSummaryReady : false);
 
   useEffect(() => {
-    if (!currentUser?.uid) {
+    if (!uid) {
       setLoading(false);
       return;
     }
 
-    setLoading(true);
-    const unsubInvites = subscribeToPendingInvitations(currentUser.uid, setInvites);
-    const unsubBalance = subscribeUserBalanceSummary(currentUser.uid, (summary) => {
-      setBalance(summary);
+    const snap = getHomeCacheSnapshot(uid);
+    if (snap.balanceSummaryReady) {
+      setBalance(snap.balanceSummary);
       setLoading(false);
+    } else {
+      setLoading(true);
+    }
+
+    const unsubInvites = subscribeToPendingInvitations(uid, setInvites);
+    const unsubHome = subscribeHomeData(uid, (next) => {
+      setBalance(next.balanceSummary);
+      if (next.balanceSummaryReady) setLoading(false);
     });
-    const unsubPending = subscribeToUserPendingSettlements(currentUser.uid, (sets) => {
-      setPendingConfirmations(sets.filter(s => s.toUserId === currentUser.uid));
+    const unsubPending = subscribeToUserPendingSettlements(uid, (sets) => {
+      setPendingConfirmations(sets.filter((s) => s.toUserId === uid));
     });
-    const unsubNotifs = subscribeToNotifications(currentUser.uid, (notifs) => {
-      setReminders(notifs.filter(n => (n.type === 'payment_reminder' || n.type === 'REMINDER') && !n.isRead && !n.read));
+    const unsubNotifs = subscribeToNotifications(uid, (notifs) => {
+      setReminders(notifs.filter((n) => (n.type === 'payment_reminder' || n.type === 'REMINDER') && !n.isRead && !n.read));
     });
 
     return () => {
       if (unsubInvites) unsubInvites();
-      if (unsubBalance) unsubBalance();
+      unsubHome();
       if (unsubPending) unsubPending();
       if (unsubNotifs) unsubNotifs();
     };
-  }, [currentUser?.uid]);
+  }, [uid]);
 
   const actionState = useMemo((): HomeActionState => {
     // 1. Pending Group Invitation

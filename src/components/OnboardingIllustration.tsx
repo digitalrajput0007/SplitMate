@@ -1,6 +1,6 @@
 import React, { useEffect, useRef } from 'react';
 import { View, StyleSheet, Text, Animated, Easing } from 'react-native';
-import { MaterialIcons } from '@expo/vector-icons';
+import MaterialIcons from '@expo/vector-icons/MaterialIcons';
 import { Typography } from '../theme';
 
 export type SplitMateIllustrationType = 'split' | 'settle' | 'groups';

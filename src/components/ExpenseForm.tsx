@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import {
   View,
   Text,
@@ -8,8 +8,10 @@ import {
   TextInput,
   ActivityIndicator,
   Platform,
+  Modal,
 } from 'react-native';
-import { MaterialIcons } from '@expo/vector-icons';
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import MaterialIcons from '@expo/vector-icons/MaterialIcons';
 import DateTimePicker from '@react-native-community/datetimepicker';
 import { Colors, Spacing, BorderRadius, Typography, Shadows } from '../theme';
 import { useTheme } from '../context/ThemeContext';
@@ -22,6 +24,13 @@ import type { ScannedExpensePatch } from './ReceiptScannerModal';
 import { ImagePreviewModal } from './ImagePreviewModal';
 import { Switch } from 'react-native';
 import { getExpenseBillingMonth, getCurrentBillingMonth } from '../utils/dateUtils';
+import { auth } from '../config/firebase';
+import {
+  subscribeToUserProfile,
+  saveUserCustomCategoriesInFirestore,
+  getCategoryUsageKey,
+  CATEGORY_USAGE_STORAGE_PREFIX,
+} from '../services/firestoreService';
 
 export interface RecurringConfig {
   isRecurring: boolean;
@@ -57,6 +66,7 @@ interface ExpenseFormProps {
   members: Member[];
   initialData?: Partial<ExpenseFormData>;
   initialBillingMonth?: string;
+  initialRecurring?: boolean;
   onPickReceipt: () => void;
   onRemoveReceipt: () => void;
   onScanReceipt?: () => void;
@@ -70,6 +80,8 @@ interface ExpenseFormProps {
 }
 
 export const CATEGORIES = ['🍕 Food', '🚕 Travel', '🏠 Rent', '🎬 Fun', '🛒 Shopping', '💊 Health', '📦 Other'];
+const CUSTOM_CATEGORY_EMOJIS = ['🏷️', '⚡', '🧹', '⛽', '🐶', '👶', '🎁', '🏋️', '📚', '☕'];
+const CUSTOM_CATS_STORAGE_PREFIX = '@splitmate_custom_categories_';
 const SPLIT_TYPES = [
   { id: 'equal', label: 'Equal' },
   { id: 'exact', label: 'Amount' },
@@ -81,6 +93,7 @@ export default function ExpenseForm({
   members,
   initialData,
   initialBillingMonth,
+  initialRecurring = false,
   onPickReceipt,
   onRemoveReceipt,
   onScanReceipt,
@@ -167,6 +180,163 @@ export default function ExpenseForm({
   };
 
   const [selectedCategory, setSelectedCategory] = useState(initialData?.category || '🍕 Food');
+  const [customCategories, setCustomCategories] = useState<string[]>([]);
+  const [categoryUsage, setCategoryUsage] = useState<Record<string, number>>({});
+  const [showCustomCategoryModal, setShowCustomCategoryModal] = useState(false);
+  const [newCategoryName, setNewCategoryName] = useState('');
+  const [newCategoryEmoji, setNewCategoryEmoji] = useState('🏷️');
+  const [savingCustomCategory, setSavingCustomCategory] = useState(false);
+  const hasManualCategoryRef = useRef(Boolean(initialData?.category));
+
+  const currentUid = auth.currentUser?.uid;
+
+  useEffect(() => {
+    if (!currentUid) return;
+    let mounted = true;
+
+    AsyncStorage.getItem(CUSTOM_CATS_STORAGE_PREFIX + currentUid)
+      .then((raw) => {
+        if (!mounted || !raw) return;
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) setCustomCategories(parsed.filter((c) => typeof c === 'string'));
+      })
+      .catch(() => {});
+
+    AsyncStorage.getItem(CATEGORY_USAGE_STORAGE_PREFIX + currentUid)
+      .then((raw) => {
+        if (!mounted || !raw) return;
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === 'object') setCategoryUsage(parsed);
+      })
+      .catch(() => {});
+
+    const unsub = subscribeToUserProfile(currentUid, (profile) => {
+      if (!profile) return;
+      if (Array.isArray(profile.customCategories)) {
+        setCustomCategories(profile.customCategories);
+        AsyncStorage.setItem(
+          CUSTOM_CATS_STORAGE_PREFIX + currentUid,
+          JSON.stringify(profile.customCategories)
+        ).catch(() => {});
+      }
+      if (profile.categoryUsage && typeof profile.categoryUsage === 'object') {
+        setCategoryUsage((prev) => {
+          const merged: Record<string, number> = { ...prev };
+          Object.entries(profile.categoryUsage!).forEach(([k, v]) => {
+            merged[k] = Math.max(Number(merged[k]) || 0, Number(v) || 0);
+          });
+          AsyncStorage.setItem(
+            CATEGORY_USAGE_STORAGE_PREFIX + currentUid,
+            JSON.stringify(merged)
+          ).catch(() => {});
+          return merged;
+        });
+      }
+    });
+
+    return () => {
+      mounted = false;
+      unsub();
+    };
+  }, [currentUid]);
+
+  const allCategories = useMemo(() => {
+    const merged = [...CATEGORIES];
+    const seen = new Set(merged.map((c) => getCategoryUsageKey(c)));
+    const pushUnique = (cat?: string) => {
+      if (!cat || !cat.trim()) return;
+      const key = getCategoryUsageKey(cat);
+      if (!seen.has(key)) {
+        seen.add(key);
+        merged.push(cat.trim());
+      }
+    };
+    customCategories.forEach(pushUnique);
+    if (initialData?.category) pushUnique(initialData.category);
+
+    // Priority sort: most frequently used categories first, least used / unused last (stable on ties)
+    return merged
+      .map((cat, idx) => ({
+        cat,
+        idx,
+        count: Number(categoryUsage[getCategoryUsageKey(cat)]) || 0,
+      }))
+      .sort((a, b) => (b.count !== a.count ? b.count - a.count : a.idx - b.idx))
+      .map((item) => item.cat);
+  }, [customCategories, initialData?.category, categoryUsage]);
+
+  // For new expenses, default selection automatically to the #1 most used category unless user already picked one
+  useEffect(() => {
+    if (hasManualCategoryRef.current || allCategories.length === 0) return;
+    const topCategory = allCategories[0];
+    const topCount = Number(categoryUsage[getCategoryUsageKey(topCategory)]) || 0;
+    if (topCount > 0 && selectedCategory !== topCategory) {
+      setSelectedCategory(topCategory);
+    }
+  }, [allCategories, categoryUsage, selectedCategory]);
+
+  const customCategorySet = useMemo(() => new Set(customCategories), [customCategories]);
+
+  const handleCreateCustomCategory = async () => {
+    const cleanedName = newCategoryName.trim().replace(/\s+/g, ' ');
+    if (!cleanedName) {
+      dialog.showWarning('Required', 'Please enter a category name.');
+      return;
+    }
+
+    const inputKey = getCategoryUsageKey(cleanedName);
+    const existingMatch = allCategories.find((cat) => getCategoryUsageKey(cat) === inputKey);
+    if (existingMatch) {
+      hasManualCategoryRef.current = true;
+      setSelectedCategory(existingMatch);
+      setShowCustomCategoryModal(false);
+      setNewCategoryName('');
+      return;
+    }
+
+    const formatted = `${newCategoryEmoji} ${cleanedName}`;
+    const updated = [...customCategories, formatted];
+    setSavingCustomCategory(true);
+    try {
+      hasManualCategoryRef.current = true;
+      setCustomCategories(updated);
+      setSelectedCategory(formatted);
+      if (currentUid) {
+        await AsyncStorage.setItem(
+          CUSTOM_CATS_STORAGE_PREFIX + currentUid,
+          JSON.stringify(updated)
+        ).catch(() => {});
+        await saveUserCustomCategoriesInFirestore(currentUid, updated);
+      }
+      setShowCustomCategoryModal(false);
+      setNewCategoryName('');
+    } catch {
+      dialog.showError('Error', 'Could not save custom category. Please try again.');
+    } finally {
+      setSavingCustomCategory(false);
+    }
+  };
+
+  const handleRemoveCustomCategory = (cat: string) => {
+    if (!customCategorySet.has(cat)) return;
+    dialog.showConfirm(
+      'Remove Category',
+      `Remove "${cat}" from your saved custom categories? Past expenses with this category will remain unchanged.`,
+      async () => {
+        const updated = customCategories.filter((c) => c !== cat);
+        setCustomCategories(updated);
+        if (selectedCategory === cat) setSelectedCategory('📦 Other');
+        if (currentUid) {
+          await AsyncStorage.setItem(
+            CUSTOM_CATS_STORAGE_PREFIX + currentUid,
+            JSON.stringify(updated)
+          ).catch(() => {});
+          saveUserCustomCategoriesInFirestore(currentUid, updated).catch(() => {});
+        }
+      },
+      { confirmText: 'Remove', destructive: true }
+    );
+  };
   const [splitType, setSplitType] = useState<'equal' | 'exact' | 'percentage' | 'shares'>(initialData?.splitType || 'equal');
   const [paidByUserId, setPaidByUserId] = useState<string>(initialData?.paidBy || members[0]?.uid || '');
   const [isMultiPayer, setIsMultiPayer] = useState<boolean>(() => {
@@ -214,7 +384,7 @@ export default function ExpenseForm({
   const [showDatePicker, setShowDatePicker] = useState(false);
   const [showImagePreview, setShowImagePreview] = useState(false);
 
-  const [isRecurring, setIsRecurring] = useState(false);
+  const [isRecurring, setIsRecurring] = useState(initialRecurring);
   const [frequency, setFrequency] = useState<'weekly' | 'monthly' | 'yearly'>('monthly');
   const [startDate, setStartDate] = useState<Date>(getInitialDate);
   const [endDate, setEndDate] = useState<Date | null>(null);
@@ -413,6 +583,7 @@ export default function ExpenseForm({
       setDisplayAmount(formatAmountForDisplay(amtStr));
     }
     if (scannedReceiptPatch.category && CATEGORIES.includes(scannedReceiptPatch.category)) {
+      hasManualCategoryRef.current = true;
       setSelectedCategory(scannedReceiptPatch.category);
     }
     if (scannedReceiptPatch.date) {
@@ -758,9 +929,14 @@ export default function ExpenseForm({
 
       {/* Category Chips */}
       <View style={styles.field}>
-        <Text style={[styles.fieldLabel, { color: colors.onSurfaceVariant }]}>Category</Text>
+        <View style={styles.categoryLabelRow}>
+          <Text style={[styles.fieldLabel, { color: colors.onSurfaceVariant }]}>Category</Text>
+          {customCategories.length > 0 && (
+            <Text style={[styles.categoryHint, { color: colors.outline }]}>Hold custom tag to remove</Text>
+          )}
+        </View>
         <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.chipsRow}>
-          {CATEGORIES.map((cat) => (
+          {allCategories.map((cat) => (
             <TouchableOpacity
               key={cat}
               style={[
@@ -768,13 +944,40 @@ export default function ExpenseForm({
                 { backgroundColor: colors.surfaceContainer },
                 selectedCategory === cat && { backgroundColor: colors.primaryFixed, borderColor: colors.primary, borderWidth: 1 }
               ]}
-              onPress={() => setSelectedCategory(cat)}
+              onPress={() => {
+                triggerLightHaptic();
+                hasManualCategoryRef.current = true;
+                setSelectedCategory(cat);
+              }}
+              onLongPress={customCategorySet.has(cat) ? () => handleRemoveCustomCategory(cat) : undefined}
+              delayLongPress={400}
             >
               <Text style={[styles.chipText, { color: colors.onSurfaceVariant }, selectedCategory === cat && { color: colors.primary, fontWeight: '600' }]}>
                 {cat}
               </Text>
             </TouchableOpacity>
           ))}
+          <TouchableOpacity
+            style={[
+              styles.chip,
+              styles.addCustomChip,
+              {
+                backgroundColor: colors.surfaceContainerLow,
+                borderColor: colors.primary,
+              },
+            ]}
+            onPress={() => {
+              triggerLightHaptic();
+              setNewCategoryName('');
+              setNewCategoryEmoji('🏷️');
+              setShowCustomCategoryModal(true);
+            }}
+            accessibilityRole="button"
+            accessibilityLabel="Add custom category"
+          >
+            <MaterialIcons name="add" size={16} color={colors.primary} />
+            <Text style={[styles.chipText, { color: colors.primary, fontWeight: '700' }]}>Custom</Text>
+          </TouchableOpacity>
         </ScrollView>
       </View>
 
@@ -1363,6 +1566,85 @@ export default function ExpenseForm({
           onClose={() => setShowImagePreview(false)}
         />
       )}
+
+      {/* Custom Category Modal */}
+      <Modal
+        visible={showCustomCategoryModal}
+        transparent
+        animationType="fade"
+        onRequestClose={() => !savingCustomCategory && setShowCustomCategoryModal(false)}
+      >
+        <View style={styles.customCatBackdrop}>
+          <View style={[styles.customCatModal, { backgroundColor: colors.surfaceContainerLowest, borderColor: colors.divider }]}>
+            <Text style={[styles.customCatTitle, { color: colors.onSurface }]}>New Category</Text>
+            <Text style={[styles.customCatSub, { color: colors.onSurfaceVariant }]}>
+              Pick an icon and name (e.g. Utilities, Maid, Fuel)
+            </Text>
+
+            <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.emojiPickerRow}>
+              {CUSTOM_CATEGORY_EMOJIS.map((emoji) => {
+                const isSelected = newCategoryEmoji === emoji;
+                return (
+                  <TouchableOpacity
+                    key={emoji}
+                    style={[
+                      styles.emojiPill,
+                      {
+                        backgroundColor: isSelected ? colors.primary + '20' : colors.surfaceContainerLow,
+                        borderColor: isSelected ? colors.primary : colors.divider,
+                      },
+                    ]}
+                    onPress={() => setNewCategoryEmoji(emoji)}
+                  >
+                    <Text style={{ fontSize: 18 }}>{emoji}</Text>
+                  </TouchableOpacity>
+                );
+              })}
+            </ScrollView>
+
+            <TextInput
+              style={[
+                styles.textInput,
+                {
+                  borderColor: colors.outlineVariant,
+                  backgroundColor: colors.surfaceContainerLow,
+                  color: colors.onSurface,
+                  marginTop: 8,
+                },
+              ]}
+              value={newCategoryName}
+              onChangeText={setNewCategoryName}
+              placeholder="Category name"
+              placeholderTextColor={colors.outline}
+              maxLength={24}
+              autoFocus
+              returnKeyType="done"
+              onSubmitEditing={handleCreateCustomCategory}
+            />
+
+            <View style={styles.customCatActions}>
+              <TouchableOpacity
+                style={styles.customCatCancel}
+                onPress={() => setShowCustomCategoryModal(false)}
+                disabled={savingCustomCategory}
+              >
+                <Text style={{ color: colors.onSurfaceVariant, fontWeight: '600' }}>Cancel</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={[styles.customCatSave, { backgroundColor: colors.primary }]}
+                onPress={handleCreateCustomCategory}
+                disabled={savingCustomCategory}
+              >
+                {savingCustomCategory ? (
+                  <ActivityIndicator size="small" color={colors.onPrimary} />
+                ) : (
+                  <Text style={{ color: colors.onPrimary, fontWeight: '700' }}>Save</Text>
+                )}
+              </TouchableOpacity>
+            </View>
+          </View>
+        </View>
+      </Modal>
     </ScrollView>
   );
 }
@@ -1694,5 +1976,73 @@ const styles = StyleSheet.create({
     paddingHorizontal: Spacing.md,
     borderRadius: BorderRadius.md,
     borderWidth: 1,
+  },
+  categoryLabelRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+  },
+  categoryHint: {
+    fontSize: 11,
+  },
+  addCustomChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    borderWidth: 1,
+    borderStyle: 'dashed',
+  },
+  customCatBackdrop: {
+    flex: 1,
+    backgroundColor: 'rgba(0,0,0,0.5)',
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: Spacing.lg,
+  },
+  customCatModal: {
+    width: '100%',
+    maxWidth: 360,
+    borderRadius: BorderRadius.xl,
+    borderWidth: 1,
+    padding: Spacing.lg,
+    gap: 8,
+    ...Shadows.dialog,
+  },
+  customCatTitle: {
+    ...Typography.titleMd,
+    fontWeight: '700',
+  },
+  customCatSub: {
+    ...Typography.bodySm,
+  },
+  emojiPickerRow: {
+    gap: 8,
+    paddingVertical: 6,
+  },
+  emojiPill: {
+    width: 40,
+    height: 40,
+    borderRadius: 20,
+    borderWidth: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  customCatActions: {
+    flexDirection: 'row',
+    justifyContent: 'flex-end',
+    alignItems: 'center',
+    gap: 12,
+    marginTop: 10,
+  },
+  customCatCancel: {
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+  },
+  customCatSave: {
+    paddingHorizontal: 20,
+    paddingVertical: 10,
+    borderRadius: BorderRadius.md,
+    minWidth: 74,
+    alignItems: 'center',
   },
 });

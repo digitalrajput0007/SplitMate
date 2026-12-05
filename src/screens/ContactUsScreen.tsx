@@ -6,24 +6,54 @@ import {
   TouchableOpacity,
   ScrollView,
   Linking,
+  Share,
+  Platform,
   StatusBar as RNStatusBar,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { MaterialIcons } from '@expo/vector-icons';
+import MaterialIcons from '@expo/vector-icons/MaterialIcons';
 import { useNavigation } from '@react-navigation/native';
-import { Colors, Spacing, Typography, BorderRadius, Shadows } from '../constants/theme';
+import Constants from 'expo-constants';
+import packageJson from '../../package.json';
+import { Spacing, Typography, BorderRadius, Shadows } from '../constants/theme';
 import { useTheme } from '../context/ThemeContext';
 import { useDialog } from '../context/DialogContext';
+import { APP_VERSION } from '../config/appConfig';
 
 export default function ContactUsScreen() {
-  const navigation = useNavigation();
+  const navigation = useNavigation<any>();
   const { colors, isDark } = useTheme();
   const dialog = useDialog();
+  const appVersion = Constants.expoConfig?.version || packageJson.version || APP_VERSION || '1.0.35';
 
   const handleEmailPress = () => {
-    Linking.openURL('mailto:support@fyndralabs.com?subject=Support%20Request').catch(() => {
-      dialog.showError('Error', 'Unable to open email client.');
+    Linking.openURL('mailto:support@fyndralabs.com?subject=SplitMate%20Support%20Request').catch(() => {
+      dialog.showAlert(
+        'Email Support',
+        'No email app was found on this device. Please reach us at:\n\nsupport@fyndralabs.com'
+      );
     });
+  };
+
+  const handleBugReportPress = () => {
+    const subject = encodeURIComponent(`SplitMate Bug Report (v${appVersion})`);
+    const body = encodeURIComponent(
+      `Describe the issue:\n\n\n---\nApp Version: ${appVersion}\nPlatform: ${Platform.OS} ${Platform.Version}`
+    );
+    Linking.openURL(`mailto:support@fyndralabs.com?subject=${subject}&body=${body}`).catch(() => {
+      dialog.showAlert(
+        'Bug Report',
+        `Please email issue details to support@fyndralabs.com (App v${appVersion}, ${Platform.OS}).`
+      );
+    });
+  };
+
+  const handleShareEmail = async () => {
+    try {
+      await Share.share({ message: 'support@fyndralabs.com' });
+    } catch {
+      dialog.showAlert('Support Email', 'support@fyndralabs.com');
+    }
   };
 
   return (
@@ -59,6 +89,39 @@ export default function ContactUsScreen() {
           <View style={{ flex: 1 }}>
             <Text style={[styles.optionTitle, { color: colors.onSurface }]}>Email Support</Text>
             <Text style={[styles.optionSub, { color: colors.onSurfaceVariant }]}>support@fyndralabs.com</Text>
+          </View>
+          <MaterialIcons name="chevron-right" size={24} color={colors.outlineVariant} />
+        </TouchableOpacity>
+
+        <TouchableOpacity style={[styles.optionCard, { backgroundColor: colors.surfaceContainerLowest, borderColor: colors.divider }]} onPress={handleBugReportPress} activeOpacity={0.85}>
+          <View style={[styles.optionIcon, { backgroundColor: colors.surfaceContainerLow }]}>
+            <MaterialIcons name="bug-report" size={20} color={colors.primary} />
+          </View>
+          <View style={{ flex: 1 }}>
+            <Text style={[styles.optionTitle, { color: colors.onSurface }]}>Report a Bug</Text>
+            <Text style={[styles.optionSub, { color: colors.onSurfaceVariant }]}>Includes app version & device diagnostics</Text>
+          </View>
+          <MaterialIcons name="chevron-right" size={24} color={colors.outlineVariant} />
+        </TouchableOpacity>
+
+        <TouchableOpacity style={[styles.optionCard, { backgroundColor: colors.surfaceContainerLowest, borderColor: colors.divider }]} onPress={handleShareEmail} activeOpacity={0.85}>
+          <View style={[styles.optionIcon, { backgroundColor: colors.surfaceContainerLow }]}>
+            <MaterialIcons name="content-copy" size={20} color={colors.primary} />
+          </View>
+          <View style={{ flex: 1 }}>
+            <Text style={[styles.optionTitle, { color: colors.onSurface }]}>Share Support Address</Text>
+            <Text style={[styles.optionSub, { color: colors.onSurfaceVariant }]}>Send or copy support@fyndralabs.com</Text>
+          </View>
+          <MaterialIcons name="chevron-right" size={24} color={colors.outlineVariant} />
+        </TouchableOpacity>
+
+        <TouchableOpacity style={[styles.optionCard, { backgroundColor: colors.surfaceContainerLowest, borderColor: colors.divider }]} onPress={() => navigation.navigate('HelpSupport')} activeOpacity={0.85}>
+          <View style={[styles.optionIcon, { backgroundColor: colors.surfaceContainerLow }]}>
+            <MaterialIcons name="help-outline" size={20} color={colors.primary} />
+          </View>
+          <View style={{ flex: 1 }}>
+            <Text style={[styles.optionTitle, { color: colors.onSurface }]}>Browse Help Center & FAQ</Text>
+            <Text style={[styles.optionSub, { color: colors.onSurfaceVariant }]}>Instant answers for splits, UPI, & settlements</Text>
           </View>
           <MaterialIcons name="chevron-right" size={24} color={colors.outlineVariant} />
         </TouchableOpacity>

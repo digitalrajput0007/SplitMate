@@ -178,7 +178,14 @@ export function normalizeCategoryName(cat: string = ''): string {
   if (clean.includes('fun') || clean.includes('movie') || clean.includes('party')) return CATEGORY_NAMES.fun;
   if (clean.includes('shop') || clean.includes('grocer')) return CATEGORY_NAMES.shopping;
   if (clean.includes('health') || clean.includes('med')) return CATEGORY_NAMES.health;
-  return CATEGORY_NAMES.other;
+
+  const stripped = cat
+    .replace(/[\p{Emoji_Presentation}\p{Extended_Pictographic}\uFE0F\u200D]/gu, '')
+    .trim();
+  if (!stripped || stripped.toLowerCase() === 'other') {
+    return CATEGORY_NAMES.other;
+  }
+  return stripped;
 }
 
 /**

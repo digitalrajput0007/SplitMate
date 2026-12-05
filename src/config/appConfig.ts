@@ -38,15 +38,15 @@ export async function shareApp(customMessage?: string): Promise<void> {
 }
 
 /**
- * Tries Linking.openURL(PLAY_STORE_MARKET_URI) first so Android opens the native Google Play Store app directly,
- * and falls back to Linking.openURL(PLAY_STORE_URL) in a catch block.
+ * Opens the verified HTTPS Google Play URL directly so OEM app stores (e.g., Vivo V-Appstore, Mi GetApps)
+ * do not intercept `market://` intents; Android App Links routes play.google.com URLs straight to Google Play.
  */
 export async function openPlayStoreRating(): Promise<void> {
   try {
-    await Linking.openURL(PLAY_STORE_MARKET_URI);
+    await Linking.openURL(PLAY_STORE_URL);
   } catch (error) {
     try {
-      await Linking.openURL(PLAY_STORE_URL);
+      await Linking.openURL(PLAY_STORE_MARKET_URI);
     } catch (fallbackError) {
       console.warn('[PlayStore] Error opening rating link:', fallbackError);
     }

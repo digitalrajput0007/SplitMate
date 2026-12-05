@@ -1,56 +1,69 @@
-import { useState, useEffect, useMemo } from 'react';
+import { useState, useEffect, useMemo, useCallback } from 'react';
 import { auth } from '../config/firebase';
+import { GroupData } from '../services/firestoreService';
 import {
-  subscribeToUserGroups,
-  subscribeUserGroupBalances,
-  GroupData,
-} from '../services/firestoreService';
+  getHomeCacheSnapshot,
+  subscribeHomeData,
+  refreshHomeData,
+} from '../services/homeDataCache';
 
 export function useUserGroups() {
   const currentUser = auth.currentUser;
-  const [allGroups, setAllGroups] = useState<GroupData[]>([]);
-  const [groupBalances, setGroupBalances] = useState<Record<string, number>>({});
-  const [loading, setLoading] = useState(true);
-  const [balancesLoading, setBalancesLoading] = useState(true);
-  const [refreshKey, setRefreshKey] = useState(0);
+  const uid = currentUser?.uid;
+  const initialSnap = getHomeCacheSnapshot(uid);
+
+  const [allGroups, setAllGroups] = useState<GroupData[]>(initialSnap.groups);
+  const [groupBalances, setGroupBalances] = useState<Record<string, number>>(initialSnap.groupBalances);
+  const [loading, setLoading] = useState<boolean>(uid ? !initialSnap.groupsReady : false);
+  const [balancesLoading, setBalancesLoading] = useState<boolean>(uid ? !initialSnap.balancesReady : false);
 
   useEffect(() => {
-    if (!currentUser?.uid) {
+    if (!uid) {
+      setAllGroups([]);
+      setGroupBalances({});
       setLoading(false);
       setBalancesLoading(false);
       return;
     }
 
-    setLoading(true);
-    setBalancesLoading(true);
-
-    const unsubGroups = subscribeToUserGroups(currentUser.uid, (groupList) => {
-      setAllGroups(groupList);
+    const snap = getHomeCacheSnapshot(uid);
+    if (snap.groupsReady) {
+      setAllGroups(snap.groups);
       setLoading(false);
-    });
+    } else {
+      setLoading(true);
+    }
 
-    const unsubGroupBalances = subscribeUserGroupBalances(currentUser.uid, (balances) => {
-      setGroupBalances(balances);
+    if (snap.balancesReady) {
+      setGroupBalances(snap.groupBalances);
       setBalancesLoading(false);
+    } else {
+      setBalancesLoading(true);
+    }
+
+    const unsub = subscribeHomeData(uid, (next) => {
+      setAllGroups(next.groups);
+      setGroupBalances(next.groupBalances);
+      if (next.groupsReady) setLoading(false);
+      if (next.balancesReady) setBalancesLoading(false);
     });
 
     return () => {
-      unsubGroups();
-      unsubGroupBalances();
+      unsub();
     };
-  }, [currentUser, refreshKey]);
+  }, [uid]);
 
   const activeGroups = useMemo(() => {
-    return allGroups.filter(g => !g.isArchived);
+    return allGroups.filter((g) => !g.isArchived);
   }, [allGroups]);
 
   const archivedGroups = useMemo(() => {
-    return allGroups.filter(g => g.isArchived);
+    return allGroups.filter((g) => g.isArchived);
   }, [allGroups]);
 
-  const refreshGroups = () => {
-    setRefreshKey((k) => k + 1);
-  };
+  const refreshGroups = useCallback(() => {
+    refreshHomeData(uid);
+  }, [uid]);
 
   return {
     groups: activeGroups, // Default to active groups for backward compatibility

@@ -1,6 +1,7 @@
 import React from 'react';
 import { View, Text, StyleSheet, TouchableOpacity, Image } from 'react-native';
-import { MaterialIcons, Ionicons } from '@expo/vector-icons';
+import MaterialIcons from '@expo/vector-icons/MaterialIcons';
+import Ionicons from '@expo/vector-icons/Ionicons';
 import { Colors, Spacing, BorderRadius, Typography, Shadows } from '../theme';
 import { useTheme } from '../context/ThemeContext';
 import { SmartImage } from './SmartImage';
@@ -10,7 +11,7 @@ export interface GroupCardProps {
   name: string;
   groupPhotoUrl?: string;
   groupPhotoThumbnailUrl?: string;
-  groupType?: 'Trip' | 'Family' | 'Couple' | 'Flatmate' | 'Home' | 'Other';
+  groupType?: string;
   members: Array<{ name: string; uri?: string; thumbnailUri?: string }>;
   balanceLabel: 'owed' | 'owe' | 'settled';
   balanceAmount: string;

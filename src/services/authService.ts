@@ -214,7 +214,10 @@ export const sendOTPEmailHTTP = async (email: string, mode: 'signup' | 'reset' |
       let errMsg = result?.error || result?.message || 'Failed to send OTP';
       if (typeof errMsg !== 'string') errMsg = 'Failed to send OTP';
 
-      if (errMsg.toLowerCase().includes('already exists') || errMsg.toLowerCase().includes('already registered')) {
+      if (
+        !errMsg.toLowerCase().includes('google') &&
+        (errMsg.toLowerCase().includes('already exists') || errMsg.toLowerCase().includes('already registered'))
+      ) {
         errMsg = 'An account with this email already exists. Please sign in instead.';
       } else if (response.status === 429 || errMsg.includes('30 minutes') || errMsg.toLowerCase().includes('too many') || errMsg.toLowerCase().includes('rate')) {
         errMsg = 'Too many requests. Please try after some time.';
@@ -234,7 +237,7 @@ export const sendOTPEmailHTTP = async (email: string, mode: 'signup' | 'reset' |
   } catch (error: any) {
     console.error('[HTTP] error:', error);
     let errMsg = error.message || 'Failed to send OTP';
-    if (errMsg.toLowerCase().includes('already exists') || errMsg.toLowerCase().includes('bad request')) {
+    if (!errMsg.toLowerCase().includes('google') && (errMsg.toLowerCase().includes('already exists') || errMsg.toLowerCase().includes('bad request'))) {
       errMsg = 'An account with this email already exists. Please sign in instead.';
     } else if (errMsg.includes('30 minutes') || errMsg.toLowerCase().includes('too many')) {
       errMsg = 'Too many requests. Please try after some time.';
@@ -322,6 +325,9 @@ export const resetPasswordWithOTP = async (email: string, newPassword: string) =
    🔥 PRE-WARM OTP SERVICE (Eliminates Cold Start Latency)
 ========================================================= */
 export const warmUpOTPService = () => {
+  fetch("https://us-central1-splitmate-d2d66.cloudfunctions.net/sendOTPEmailTest", {
+    method: "OPTIONS",
+  }).catch(() => { });
   fetch("https://us-central1-splitmate-d2d66.cloudfunctions.net/verifyOTP", {
     method: "OPTIONS",
   }).catch(() => { });

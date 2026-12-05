@@ -1,29 +1,24 @@
-import React, { useState, useEffect, useCallback, Suspense } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   View,
   Text,
   StyleSheet,
   ScrollView,
   TouchableOpacity,
-  Image,
-  Share,
-  Alert,
   Modal,
   StatusBar as RNStatusBar,
   Platform,
-  ActivityIndicator,
-  Linking,
 } from 'react-native';
-import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
-import { MaterialIcons } from '@expo/vector-icons';
-import { useNavigation, useFocusEffect } from '@react-navigation/native';
+import { SafeAreaView } from 'react-native-safe-area-context';
+import MaterialIcons from '@expo/vector-icons/MaterialIcons';
+import { useNavigation } from '@react-navigation/native';
 import { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { Colors, Spacing, BorderRadius, Typography, Shadows } from '../constants/theme';
 import { auth } from '../config/firebase';
 import { signOutUser } from '../services/authService';
 import {
   getUserProfileFromFirestore,
-  getAllUsersFromFirestore,
+  findUserByPhone,
   subscribeToUserProfile,
   addContactToUserFirestore,
   Contact,
@@ -31,14 +26,13 @@ import {
 import { getCurrencyConfig } from '../services/currencyService';
 import { useTheme } from '../context/ThemeContext';
 import { useDialog } from '../context/DialogContext';
+import { useSecurity } from '../context/SecurityContext';
 import { RootStackParamList } from '../navigation/types';
 import { shareApp, openPlayStoreRating, APP_VERSION } from '../config/appConfig';
 import Constants from 'expo-constants';
 import packageJson from '../../package.json';
-import AppLogo from '../components/AppLogo';
 import { M3Skeleton } from '../components/M3Skeleton';
 import { SmartImage } from '../components/SmartImage';
-import { M3Dialog } from '../components/M3Dialog';
 import QRCode from 'react-native-qrcode-svg';
 
 let CameraView: any = View;
@@ -59,13 +53,13 @@ export default function AccountScreen() {
   const navigation = useNavigation<NavigationProp>();
   const currencyConfig = getCurrencyConfig();
   const { themeMode, colors, isDark } = useTheme();
+  const { lockSettings } = useSecurity();
   const currentUser = auth.currentUser;
   const appVersion = Constants.expoConfig?.version || packageJson.version || APP_VERSION || '1.2.1';
 
   const [permission, requestPermission] = useCameraPermissions();
   const [displayName, setDisplayName] = useState(currentUser?.displayName || 'User');
   const [displayEmail, setDisplayEmail] = useState(currentUser?.email || '');
-  const [displayMobile, setDisplayMobile] = useState('');
   const [paymentHandle, setPaymentHandle] = useState('');
   const [photoUrl, setPhotoUrl] = useState(currentUser?.photoURL || '');
   const [photoThumbnailUrl, setPhotoThumbnailUrl] = useState('');
@@ -77,8 +71,14 @@ export default function AccountScreen() {
   const [scannedNotFound, setScannedNotFound] = useState(false);
   const [addingContact, setAddingContact] = useState(false);
   const [scannedLock, setScannedLock] = useState(false);
-  const [logoutModalVisible, setLogoutModalVisible] = useState(false);
-  const [helpModalVisible, setHelpModalVisible] = useState(false);
+
+  const securityStatusLabel = lockSettings.isBiometricEnabled && lockSettings.isPinEnabled
+    ? 'PIN & Biometric Active'
+    : lockSettings.isBiometricEnabled
+    ? 'Biometric Lock Active'
+    : lockSettings.isPinEnabled
+    ? 'PIN Lock Active'
+    : 'Standard Lock';
 
   useEffect(() => {
     const activeUser = auth.currentUser;
@@ -88,7 +88,6 @@ export default function AccountScreen() {
       setPaymentHandle('');
       setPhotoUrl('');
       setPhotoThumbnailUrl('');
-      setDisplayMobile('');
       setProfileLoading(false);
       return;
     }
@@ -106,7 +105,6 @@ export default function AccountScreen() {
         if (prof.paymentHandle !== undefined) setPaymentHandle(prof.paymentHandle);
         if (prof.photoUrl !== undefined) setPhotoUrl(prof.photoUrl);
         if (prof.photoThumbnailUrl !== undefined) setPhotoThumbnailUrl(prof.photoThumbnailUrl);
-        if (prof.mobile !== undefined) setDisplayMobile(prof.mobile);
       }
       setProfileLoading(false);
     });
@@ -120,14 +118,31 @@ export default function AccountScreen() {
 
     try {
       const cleanedData = data.trim();
-      let extractedMobile = cleanedData.replace(/[^0-9]/g, '').slice(-10);
+      let matchedUser: any = null;
 
-      const allUsers = await getAllUsersFromFirestore();
+      if (cleanedData.startsWith('splitmate:uid:')) {
+        const uid = cleanedData.slice('splitmate:uid:'.length).trim();
+        if (uid) {
+          matchedUser = await getUserProfileFromFirestore(uid);
+        }
+      } else {
+        if (cleanedData.length >= 20 && !/\s/.test(cleanedData) && !/^\d+$/.test(cleanedData)) {
+          matchedUser = await getUserProfileFromFirestore(cleanedData);
+        }
+        if (!matchedUser) {
+          const digits = cleanedData.replace(/[^0-9]/g, '');
+          if (digits.length >= 10) {
+            matchedUser = await findUserByPhone(cleanedData);
+          }
+        }
+      }
 
-      const matchedUser = allUsers.find((u) => {
-        const normalized = u.mobile ? u.mobile.replace(/[^0-9]/g, '').slice(-10) : '';
-        return (normalized && normalized === extractedMobile) || u.uid === cleanedData;
-      });
+      if (matchedUser && matchedUser.uid === currentUser?.uid) {
+        setQrModalVisible(false);
+        setScannedLock(false);
+        dialog.showAlert('Your QR Code', 'This is your own SplitMate QR code.');
+        return;
+      }
 
       if (matchedUser) {
         setScannedUser(matchedUser);
@@ -178,7 +193,6 @@ export default function AccountScreen() {
           await signOutUser();
           setDisplayName('User');
           setDisplayEmail('');
-          setDisplayMobile('');
           setPaymentHandle('');
           setPhotoUrl('');
         } catch (e: any) {
@@ -197,17 +211,27 @@ export default function AccountScreen() {
     shareApp();
   };
 
-  const insets = useSafeAreaInsets();
-  const topPadding = Math.max(insets.top, Platform.OS === 'android' ? (RNStatusBar.currentHeight || 24) : 20) + Spacing.xs;
-
   return (
     <SafeAreaView style={[styles.container, { backgroundColor: colors.background }]}>
       <RNStatusBar backgroundColor={colors.background} barStyle={isDark ? "light-content" : "dark-content"} translucent />
 
       {/* Header */}
-      <ScrollView contentContainerStyle={[styles.scroll, { paddingTop: topPadding }]} showsVerticalScrollIndicator={false}>
+      <ScrollView contentContainerStyle={styles.scroll} showsVerticalScrollIndicator={false}>
         <View style={styles.topHeader}>
-          <Text style={[styles.headerTitle, { color: colors.onBackground }]}>Account</Text>
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: Spacing.sm }}>
+            {navigation.canGoBack() && (
+              <TouchableOpacity
+                style={styles.backHeaderBtn}
+                onPress={() => navigation.goBack()}
+                activeOpacity={0.7}
+                accessibilityRole="button"
+                accessibilityLabel="Go back"
+              >
+                <MaterialIcons name="arrow-back" size={24} color={colors.onBackground} />
+              </TouchableOpacity>
+            )}
+            <Text style={[styles.headerTitle, { color: colors.onBackground }]}>Account</Text>
+          </View>
           <TouchableOpacity
             style={[styles.qrBtn, { backgroundColor: isDark ? '#1E293B' : colors.surfaceContainerLow, borderColor: colors.divider }]}
             onPress={() => { setActiveQrTab('my'); setScannedUser(null); setScannedLock(false); setQrModalVisible(true); }}
@@ -227,7 +251,13 @@ export default function AccountScreen() {
             </View>
           </View>
         ) : (
-          <View style={[styles.userCard, { backgroundColor: colors.surfaceContainerLowest, borderColor: colors.divider }]}>
+          <TouchableOpacity
+            style={[styles.userCard, { backgroundColor: colors.surfaceContainerLowest, borderColor: colors.divider }]}
+            onPress={() => navigation.navigate('ProfileEdit')}
+            activeOpacity={0.8}
+            accessibilityRole="button"
+            accessibilityLabel="Edit Profile"
+          >
             <SmartImage
               uri={photoUrl || undefined}
               thumbnailUri={photoThumbnailUrl || undefined}
@@ -239,11 +269,14 @@ export default function AccountScreen() {
             <View style={styles.userInfo}>
               <Text style={[styles.userName, { color: colors.onSurface }]}>{displayName}</Text>
               <Text style={[styles.userEmail, { color: colors.onSurfaceVariant }]}>{displayEmail}</Text>
-              <Text style={[styles.userHandle, { color: colors.primary }]}>
-                {paymentHandle ? `${currencyConfig.paymentHandleLabel.split(' ')[0]}: ${paymentHandle}` : 'No payment handle added'}
+              <Text style={[styles.userHandle, { color: paymentHandle ? colors.primary : colors.onSurfaceVariant }]}>
+                {paymentHandle ? `${currencyConfig.paymentHandleLabel.split(' ')[0]}: ${paymentHandle}` : 'No UPI handle added'}
               </Text>
             </View>
-          </View>
+            <View style={[styles.editProfileBtn, { backgroundColor: colors.surfaceContainerLow }]}>
+              <MaterialIcons name="edit" size={18} color={colors.primary} />
+            </View>
+          </TouchableOpacity>
         )}
 
         <View style={styles.section}>
@@ -271,14 +304,33 @@ export default function AccountScreen() {
               <View style={[styles.iconCircle, { backgroundColor: colors.surfaceContainerLow }]}>
                 <MaterialIcons name="account-balance-wallet" size={24} color={colors.primary} />
               </View>
-              <Text style={[styles.menuText, { color: colors.onSurface }]}>Payment Methods & UPI</Text>
+              <View style={{ flex: 1 }}>
+                <Text style={[styles.menuText, { color: colors.onSurface }]}>Payment Methods & UPI</Text>
+                <Text style={{ color: colors.onSurfaceVariant, fontSize: 12, marginTop: 1 }} numberOfLines={1}>
+                  {paymentHandle || 'Not set'}
+                </Text>
+              </View>
+              <MaterialIcons name="chevron-right" size={24} color={colors.outlineVariant} />
+            </TouchableOpacity>
+
+            <View style={[styles.menuDivider, { backgroundColor: colors.divider }]} />
+
+            <TouchableOpacity
+              style={styles.menuItem}
+              onPress={() => navigation.navigate('Contacts')}
+              activeOpacity={0.7}
+            >
+              <View style={[styles.iconCircle, { backgroundColor: colors.surfaceContainerLow }]}>
+                <MaterialIcons name="contacts" size={22} color={colors.primary} />
+              </View>
+              <Text style={[styles.menuText, { color: colors.onSurface }]}>Friends & Contacts</Text>
               <MaterialIcons name="chevron-right" size={24} color={colors.outlineVariant} />
             </TouchableOpacity>
           </View>
         </View>
 
         <View style={styles.section}>
-          <Text style={[styles.sectionHeader, { color: colors.onSurfaceVariant }]}>Preferences</Text>
+          <Text style={[styles.sectionHeader, { color: colors.onSurfaceVariant }]}>Preferences & Tools</Text>
           <View style={[styles.menuGroup, { backgroundColor: colors.surfaceContainerLowest, borderColor: colors.divider }]}>
             <TouchableOpacity
               style={styles.menuItem}
@@ -290,7 +342,7 @@ export default function AccountScreen() {
               </View>
               <View style={{ flex: 1 }}>
                 <Text style={[styles.menuText, { color: colors.onSurface }]}>App Theme</Text>
-                <Text style={[{ color: colors.onSurfaceVariant, fontSize: 13, marginTop: 2 }]}>
+                <Text style={{ color: colors.onSurfaceVariant, fontSize: 12, marginTop: 1 }}>
                   {themeMode === 'System' ? 'System Default' : themeMode === 'Dark' ? 'Dark Theme' : 'Light Theme'}
                 </Text>
               </View>
@@ -321,7 +373,31 @@ export default function AccountScreen() {
               <View style={[styles.iconCircle, { backgroundColor: colors.surfaceContainerLow }]}>
                 <MaterialIcons name="security" size={24} color={colors.primary} />
               </View>
-              <Text style={[styles.menuText, { color: colors.onSurface }]}>Privacy & Security</Text>
+              <View style={{ flex: 1 }}>
+                <Text style={[styles.menuText, { color: colors.onSurface }]}>Privacy & Security</Text>
+                <Text style={{ color: colors.onSurfaceVariant, fontSize: 12, marginTop: 1 }}>
+                  {securityStatusLabel}
+                </Text>
+              </View>
+              <MaterialIcons name="chevron-right" size={24} color={colors.outlineVariant} />
+            </TouchableOpacity>
+
+            <View style={[styles.menuDivider, { backgroundColor: colors.divider }]} />
+
+            <TouchableOpacity
+              style={styles.menuItem}
+              onPress={() => navigation.navigate('RecurringExpenses')}
+              activeOpacity={0.7}
+            >
+              <View style={[styles.iconCircle, { backgroundColor: colors.surfaceContainerLow }]}>
+                <MaterialIcons name="autorenew" size={23} color={colors.primary} />
+              </View>
+              <View style={{ flex: 1 }}>
+                <Text style={[styles.menuText, { color: colors.onSurface }]}>Recurring Expenses</Text>
+                <Text style={{ color: colors.onSurfaceVariant, fontSize: 12, marginTop: 1 }}>
+                  Manage scheduled bills & rent
+                </Text>
+              </View>
               <MaterialIcons name="chevron-right" size={24} color={colors.outlineVariant} />
             </TouchableOpacity>
 
@@ -346,7 +422,7 @@ export default function AccountScreen() {
           <View style={[styles.menuGroup, { backgroundColor: colors.surfaceContainerLowest, borderColor: colors.divider }]}>
             <TouchableOpacity
               style={styles.menuItem}
-              onPress={() => setHelpModalVisible(true)}
+              onPress={() => navigation.navigate('HelpSupport')}
               activeOpacity={0.7}
             >
               <View style={[styles.iconCircle, { backgroundColor: colors.surfaceContainerLow }]}>
@@ -410,50 +486,6 @@ export default function AccountScreen() {
         </Text>
       </ScrollView>
 
-      <Modal visible={helpModalVisible} transparent animationType="slide" onRequestClose={() => setHelpModalVisible(false)}>
-        <View style={[styles.lazyModalContainer, { backgroundColor: colors.background }]}>
-          <View style={[styles.lazyModalHeader, { borderBottomColor: colors.outlineVariant }]}>
-            <Text style={[styles.lazyModalTitle, { color: colors.onBackground }]}>Help Center & FAQ</Text>
-            <TouchableOpacity onPress={() => setHelpModalVisible(false)}>
-              <MaterialIcons name="close" size={24} color={colors.onSurface} />
-            </TouchableOpacity>
-          </View>
-          <ScrollView style={{ flex: 1, padding: 16 }}>
-            <Text style={[styles.faqTitle, { color: colors.onSurface }]}>How does SplitMate work?</Text>
-            <Text style={[styles.faqBody, { color: colors.onSurfaceVariant }]}>
-              SplitMate automatically calculates net balances across your friends and groups so you always know who owes what.
-            </Text>
-
-            <Text style={[styles.faqTitle, { color: colors.onSurface, marginTop: 16 }]}>How do I settle up via UPI?</Text>
-            <Text style={[styles.faqBody, { color: colors.onSurfaceVariant }]}>
-              Tap "Settle Up" on any group page, select UPI payment, and enter your UPI ID. SplitMate directly opens your installed UPI apps like PhonePe, Paytm, or Google Pay.
-            </Text>
-
-            <TouchableOpacity style={[styles.fullHelpBtn, { backgroundColor: colors.primary }]} onPress={() => { setHelpModalVisible(false); navigation.navigate('HelpSupport'); }}>
-              <Text style={[styles.fullHelpText, { color: colors.onPrimary }]}>Open Full Support Page</Text>
-            </TouchableOpacity>
-
-            <TouchableOpacity
-              style={{
-                flexDirection: 'row',
-                alignItems: 'center',
-                justifyContent: 'center',
-                gap: 6,
-                paddingVertical: 12,
-                marginTop: 10,
-                borderRadius: BorderRadius.lg,
-                borderWidth: 1,
-                borderColor: colors.outlineVariant,
-              }}
-              onPress={() => Linking.openURL('https://www.fyndralabs.com/products/splitmate/terms#faq')}
-            >
-              <MaterialIcons name="open-in-new" size={16} color={colors.primary} />
-              <Text style={{ color: colors.primary, fontWeight: '600', fontSize: 13 }}>View Terms & Web FAQ</Text>
-            </TouchableOpacity>
-          </ScrollView>
-        </View>
-      </Modal>
-
       <Modal visible={qrModalVisible} transparent animationType="fade" onRequestClose={() => setQrModalVisible(false)}>
         <TouchableOpacity style={styles.modalBackdrop} activeOpacity={1} onPress={() => setQrModalVisible(false)}>
           <TouchableOpacity activeOpacity={1} style={[styles.qrCardExpanded, { backgroundColor: colors.surfaceContainerLowest }]}>
@@ -492,7 +524,7 @@ export default function AccountScreen() {
                 <Text style={[styles.qrTitle, { color: colors.onSurface }]}>{displayName}</Text>
                 <View style={[styles.qrBoxLarge, { backgroundColor: '#FFFFFF' }]}>
                   <QRCode
-                    value={displayMobile || currentUser?.uid || 'SPLITMATE_USER'}
+                    value={currentUser?.uid ? `splitmate:uid:${currentUser.uid}` : 'SPLITMATE_USER'}
                     size={210}
                     color="#0B132B"
                     backgroundColor="#FFFFFF"
@@ -533,7 +565,7 @@ export default function AccountScreen() {
                     </View>
                   )
                 ) : scannedNotFound ? (
-                  <View style={styles.scannedUserCard}>
+                  <View style={[styles.scannedUserCard, { backgroundColor: colors.surfaceContainerLow }]}>
                     <View style={[styles.scannedAvatarCircle, { backgroundColor: colors.errorContainer }]}>
                       <MaterialIcons name="person-off" size={36} color={colors.error} />
                     </View>
@@ -549,14 +581,15 @@ export default function AccountScreen() {
                     </TouchableOpacity>
                   </View>
                 ) : (
-                  <View style={styles.scannedUserCard}>
-                    <View style={[styles.scannedAvatarCircleLarge, { backgroundColor: colors.primaryContainer }]}>
-                      {scannedUser.photoUrl ? (
-                        <Image source={{ uri: scannedUser.photoUrl }} style={styles.scannedAvatarImgLarge} />
-                      ) : (
-                        <Text style={[styles.scannedAvatarTextLarge, { color: colors.onPrimaryContainer }]}>{scannedUser.name.charAt(0).toUpperCase()}</Text>
-                      )}
-                    </View>
+                  <View style={[styles.scannedUserCard, { backgroundColor: colors.surfaceContainerLow }]}>
+                    <SmartImage
+                      uri={scannedUser.photoUrl}
+                      thumbnailUri={scannedUser.photoThumbnailUrl}
+                      name={scannedUser.name || 'User'}
+                      size={80}
+                      fallbackIcon="person"
+                      style={{ marginBottom: 8 }}
+                    />
                     <Text style={[styles.scannedNameLarge, { color: colors.onSurface }]}>{scannedUser.name}</Text>
                     <Text style={[styles.scannedMobileText, { color: colors.onSurfaceVariant }]}>{scannedUser.email}</Text>
 
@@ -574,15 +607,15 @@ export default function AccountScreen() {
                       style={styles.cancelScanBtn}
                       onPress={() => { setScannedUser(null); setScannedLock(false); }}
                     >
-                      <Text style={styles.cancelScanText}>Cancel</Text>
+                      <Text style={[styles.cancelScanText, { color: colors.onSurfaceVariant }]}>Cancel</Text>
                     </TouchableOpacity>
                   </View>
                 )}
               </View>
             )}
 
-            <TouchableOpacity style={styles.closeQrBtn} onPress={() => setQrModalVisible(false)}>
-              <Text style={styles.closeQrText}>Close Window</Text>
+            <TouchableOpacity style={[styles.closeQrBtn, { backgroundColor: colors.primary }]} onPress={() => setQrModalVisible(false)}>
+              <Text style={[styles.closeQrText, { color: colors.onPrimary }]}>Close Window</Text>
             </TouchableOpacity>
           </TouchableOpacity>
         </TouchableOpacity>
@@ -606,6 +639,14 @@ const styles = StyleSheet.create({
     paddingBottom: Spacing.xs,
   },
   headerTitle: { ...Typography.headlineLgMobile, color: Colors.onBackground, fontWeight: '700' },
+  backHeaderBtn: {
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginLeft: -6,
+  },
   qrBtn: {
     width: 44,
     height: 44,

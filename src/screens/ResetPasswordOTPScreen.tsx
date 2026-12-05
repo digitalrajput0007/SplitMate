@@ -18,7 +18,7 @@ import { Spacing, BorderRadius, Typography, Shadows } from '../theme';
 import { useTheme } from '../context/ThemeContext';
 import { useDialog } from '../context/DialogContext';
 import { verifyOTP, sendOTPEmailHTTP, resetPasswordWithOTP, warmUpOTPService } from '../services/authService';
-import { MaterialIcons } from '@expo/vector-icons';
+import MaterialIcons from '@expo/vector-icons/MaterialIcons';
 import { OTPInputBlocks } from '../components';
 
 type Props = NativeStackScreenProps<RootStackParamList, 'ResetPasswordOTP'>;

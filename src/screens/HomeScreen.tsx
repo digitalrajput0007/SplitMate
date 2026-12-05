@@ -17,7 +17,8 @@ import {
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useNavigation } from '@react-navigation/native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { MaterialIcons, Ionicons } from '@expo/vector-icons';
+import MaterialIcons from '@expo/vector-icons/MaterialIcons';
+import Ionicons from '@expo/vector-icons/Ionicons';
 import { Colors, Spacing, BorderRadius, Typography, Shadows } from '../theme';
 import { useTheme } from '../context/ThemeContext';
 import { BannerAdSlot } from '../components/BannerAdSlot';
@@ -36,7 +37,6 @@ import {
   acceptGroupInvitation,
   declineGroupInvitation,
   subscribeUserActivityFeed,
-  subscribeUserMonthlyInsights,
   subscribeToNotifications,
   subscribeToUserProfile,
   UserProfile,
@@ -52,36 +52,47 @@ import {
   joinGroupByInviteCode,
   extractInviteCodeFromInput,
 } from '../services/firestoreService';
+import {
+  getHomeCacheSnapshot,
+  subscribeHomeData,
+  updateHomeCacheProfile,
+} from '../services/homeDataCache';
 import { useUserGroups } from '../hooks/useUserGroups';
 import { useHomeActions } from '../hooks/useHomeActions';
 import { useDialog } from '../context/DialogContext';
-import { triggerSuccessHaptic, triggerWarningHaptic } from '../utils/haptics';
+import { triggerSuccessHaptic, triggerWarningHaptic, triggerLightHaptic } from '../utils/haptics';
 
 export default function HomeScreen() {
   const navigation = useNavigation<any>();
   const insets = useSafeAreaInsets();
-  const { colors, isDark } = useTheme();
+  const { colors, isDark, setThemeMode } = useTheme();
   const dialog = useDialog();
 
+  const handleToggleTheme = () => {
+    triggerLightHaptic();
+    setThemeMode(isDark ? 'Light' : 'Dark');
+  };
+
   const currentUser = auth.currentUser;
+  const cachedHome = getHomeCacheSnapshot(currentUser?.uid);
   const { groups, groupBalances, loading: groupsLoading, balancesLoading: groupBalancesLoading, refreshGroups } = useUserGroups();
   const { actionState, invites, reminders, pendingConfirmations, balance, loading: balanceLoading } = useHomeActions(groups.length);
 
-  const [firstName, setFirstName] = useState('');
-  const [userPhoto, setUserPhoto] = useState(currentUser?.photoURL || '');
-  const [userPhotoThumb, setUserPhotoThumb] = useState('');
+  const [firstName, setFirstName] = useState(
+    cachedHome.firstName || currentUser?.displayName?.split(' ')[0] || ''
+  );
+  const [userPhoto, setUserPhoto] = useState(
+    cachedHome.userPhoto || currentUser?.photoURL || ''
+  );
+  const [userPhotoThumb, setUserPhotoThumb] = useState(cachedHome.userPhotoThumb || '');
 
   const [allUsersMap, setAllUsersMap] = useState<Map<string, UserProfile>>(new Map());
   const [recentActivities, setRecentActivities] = useState<ActivityItem[]>([]);
   const [unreadNotifications, setUnreadNotifications] = useState<AppNotification[]>([]);
 
-  const [monthlyInsights, setMonthlyInsights] = useState<MonthlyInsights>({
-    totalPaid: 0,
-    totalReceived: 0,
-    largestExpense: { title: 'None', amount: 0 },
-    activeGroupsCount: 0,
-  });
-  const [insightsLoading, setInsightsLoading] = useState(true);
+  const [monthlyInsights, setMonthlyInsights] = useState<MonthlyInsights>(cachedHome.monthlyInsights);
+  const [insightsLoading, setInsightsLoading] = useState(!cachedHome.insightsReady);
+  const profileUnsubsRef = useRef<Map<string, () => void>>(new Map());
   const [showSelectGroupSheet, setShowSelectGroupSheet] = useState(false);
   const [selectGroupMode, setSelectGroupMode] = useState<'add' | 'scan'>('add');
   const [showJoinSheet, setShowJoinSheet] = useState(false);
@@ -117,7 +128,15 @@ export default function HomeScreen() {
     }
   }, [currentUser?.uid]);
 
-  // Listen to needed user profiles for group members, activity feed, and alerts
+  useEffect(() => {
+    const unsubs = profileUnsubsRef.current;
+    return () => {
+      unsubs.forEach((u) => u());
+      unsubs.clear();
+    };
+  }, []);
+
+  // Listen to needed user profiles for group members, activity feed, and alerts (subscribe once per UID)
   useEffect(() => {
     const uidsToFetch = new Set<string>();
 
@@ -146,11 +165,8 @@ export default function HomeScreen() {
       if (s.fromUserId) uidsToFetch.add(s.fromUserId);
     });
 
-    if (uidsToFetch.size === 0) return;
-
-    const unsubs: (() => void)[] = [];
     uidsToFetch.forEach((uid) => {
-      if (!allUsersMap.has(uid)) {
+      if (!profileUnsubsRef.current.has(uid)) {
         const unsub = subscribeToUserProfile(uid, (profile) => {
           if (profile) {
             setAllUsersMap((prev) => {
@@ -160,11 +176,9 @@ export default function HomeScreen() {
             });
           }
         });
-        unsubs.push(unsub);
+        profileUnsubsRef.current.set(uid, unsub);
       }
     });
-
-    return () => unsubs.forEach((u) => u());
   }, [groups, recentActivities, unreadNotifications, pendingConfirmations]);
 
   // User-level Dashboard Subscriptions (Notifications, Insights, Profile)
@@ -174,14 +188,21 @@ export default function HomeScreen() {
       return;
     }
 
-    setInsightsLoading(true);
+    const snap = getHomeCacheSnapshot(currentUser.uid);
+    if (snap.insightsReady) {
+      setMonthlyInsights(snap.monthlyInsights);
+      setInsightsLoading(false);
+    } else {
+      setInsightsLoading(true);
+    }
+
     const unsubNotifications = subscribeToNotifications(currentUser.uid, (notifList) => {
       setUnreadNotifications(notifList.filter(n => !n.isRead && !n.read));
     });
 
-    const unsubInsights = subscribeUserMonthlyInsights(currentUser.uid, (insights) => {
-      setMonthlyInsights(insights);
-      setInsightsLoading(false);
+    const unsubHomeInsights = subscribeHomeData(currentUser.uid, (next) => {
+      setMonthlyInsights(next.monthlyInsights);
+      if (next.insightsReady) setInsightsLoading(false);
     });
 
     const unsubProfile = subscribeToUserProfile(currentUser.uid, (data) => {
@@ -189,6 +210,11 @@ export default function HomeScreen() {
         if (data.name) setFirstName(data.name.split(' ')[0]);
         setUserPhoto(data.photoUrl || '');
         setUserPhotoThumb(data.photoThumbnailUrl || '');
+        updateHomeCacheProfile(currentUser.uid, {
+          name: data.name,
+          photoUrl: data.photoUrl,
+          photoThumbnailUrl: data.photoThumbnailUrl,
+        });
         setAllUsersMap((prev) => {
           const next = new Map(prev);
           next.set(currentUser.uid, data);
@@ -199,7 +225,7 @@ export default function HomeScreen() {
 
     return () => {
       unsubNotifications();
-      unsubInsights();
+      unsubHomeInsights();
       unsubProfile();
     };
   }, [currentUser?.uid]);
@@ -389,8 +415,9 @@ export default function HomeScreen() {
         <View style={styles.header}>
           <View style={styles.userInfo}>
             <TouchableOpacity
-              onPress={() => navigation.navigate('MainTabs', { screen: 'AccountTab' })}
+              onPress={() => navigation.navigate('Account')}
               activeOpacity={0.8}
+              accessibilityLabel="Account & Settings"
             >
               <SmartImage
                 uri={userPhoto || undefined}
@@ -414,21 +441,37 @@ export default function HomeScreen() {
             </View>
           </View>
 
-          <TouchableOpacity
-            style={[styles.notifBtn, { backgroundColor: colors.surfaceContainerLowest, borderColor: colors.divider }]}
-            onPress={() => navigation.navigate('Notifications')}
-            activeOpacity={0.7}
-            accessibilityLabel="Notifications"
-          >
-            <Ionicons name="notifications-outline" size={22} color={colors.onSurface} />
-            {hasUnreadNotifications && (
-              <View style={[styles.notifBadge, { backgroundColor: colors.error }]}>
-                <Text style={styles.notifBadgeText}>
-                  {unreadNotifications.length > 9 ? '9+' : unreadNotifications.length}
-                </Text>
-              </View>
-            )}
-          </TouchableOpacity>
+          <View style={styles.headerActions}>
+            <TouchableOpacity
+              style={[styles.notifBtn, { backgroundColor: colors.surfaceContainerLowest, borderColor: colors.divider }]}
+              onPress={handleToggleTheme}
+              activeOpacity={0.7}
+              accessibilityRole="button"
+              accessibilityLabel={isDark ? 'Switch to Light Mode' : 'Switch to Dark Mode'}
+            >
+              <MaterialIcons
+                name={isDark ? 'light-mode' : 'dark-mode'}
+                size={20}
+                color={isDark ? '#FBBF24' : colors.onSurface}
+              />
+            </TouchableOpacity>
+
+            <TouchableOpacity
+              style={[styles.notifBtn, { backgroundColor: colors.surfaceContainerLowest, borderColor: colors.divider }]}
+              onPress={() => navigation.navigate('Notifications')}
+              activeOpacity={0.7}
+              accessibilityLabel="Notifications"
+            >
+              <Ionicons name="notifications-outline" size={22} color={colors.onSurface} />
+              {hasUnreadNotifications && (
+                <View style={[styles.notifBadge, { backgroundColor: colors.error }]}>
+                  <Text style={styles.notifBadgeText}>
+                    {unreadNotifications.length > 9 ? '9+' : unreadNotifications.length}
+                  </Text>
+                </View>
+              )}
+            </TouchableOpacity>
+          </View>
         </View>
 
         {/* Financial Overview Card */}
@@ -446,7 +489,7 @@ export default function HomeScreen() {
           onOwePress={() => navigation.navigate('SettlementCenter')}
         />
 
-        {/* Focused Quick Actions Row */}
+        {/* Focused Quick Actions Row (Center '+' in Bottom Bar Handles Add Expense) */}
         <View style={styles.quickActionsRow}>
           <TouchableOpacity
             style={[
@@ -456,20 +499,20 @@ export default function HomeScreen() {
                 borderColor: colors.primary + '35',
               },
             ]}
-            onPress={handleAddExpensePress}
+            onPress={() => navigation.navigate('Contacts')}
             activeOpacity={0.7}
             accessibilityRole="button"
-            accessibilityLabel="Add Expense, Split a bill"
+            accessibilityLabel="Split 1-on-1, Quick friend split"
           >
             <View style={[styles.quickActionIconCircle, { backgroundColor: colors.primary + '18' }]}>
-              <MaterialIcons name="add-circle" size={24} color={colors.primary} />
+              <MaterialIcons name="person-add-alt-1" size={23} color={colors.primary} />
             </View>
             <View style={styles.quickActionTextContainer}>
               <Text style={[styles.quickActionTitle, { color: colors.onSurface }]} numberOfLines={1} adjustsFontSizeToFit>
-                Add Expense
+                Split 1-on-1
               </Text>
               <Text style={[styles.quickActionSubtitle, { color: colors.onSurfaceVariant }]} numberOfLines={1}>
-                Split a bill
+                With a friend
               </Text>
             </View>
           </TouchableOpacity>
@@ -1064,6 +1107,11 @@ const styles = StyleSheet.create({
     ...Typography.bodySm,
     fontSize: 11,
     maxWidth: 200,
+  },
+  headerActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: Spacing.xs,
   },
   notifBtn: {
     width: 42,

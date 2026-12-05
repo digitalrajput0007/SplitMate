@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   View,
   Text,
@@ -12,9 +12,9 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { NativeStackScreenProps } from '@react-navigation/native-stack';
-import { MaterialIcons } from '@expo/vector-icons';
+import MaterialIcons from '@expo/vector-icons/MaterialIcons';
 import { RootStackParamList } from '../navigation/types';
-import { Colors, Spacing, BorderRadius, Typography, Shadows } from '../constants/theme';
+import { Spacing, BorderRadius, Typography, Shadows } from '../constants/theme';
 import { OutlinedInput } from '../components/OutlinedInput';
 import { useTheme } from '../context/ThemeContext';
 import { useDialog } from '../context/DialogContext';
@@ -28,16 +28,15 @@ import {
   linkGoogleCredentialToExistingAccount,
   resolveAuthenticatedUser,
   signOutUser,
+  warmUpOTPService,
 } from '../services/authService';
 import {
   getUserProfileFromFirestore,
   setUserEmailVerifiedInFirestore,
-  saveUserProfileToFirestore,
   findUserByEmail,
 } from '../services/firestoreService';
-import { getCurrencyConfig } from '../services/currencyService';
 import AppLogo from '../components/AppLogo';
-import { Alert, Modal } from 'react-native';
+import { Modal } from 'react-native';
 import Svg, { Path } from 'react-native-svg';
 import { ENABLE_OTP } from '../config/appConfig';
 import { AuthCredential } from 'firebase/auth';
@@ -75,8 +74,16 @@ export default function SignInScreen({ navigation }: Props) {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
-  const [loading, setLoading] = useState(false);
+  const [emailLoading, setEmailLoading] = useState(false);
+  const [googleLoading, setGoogleLoading] = useState(false);
   const [errorMessage, setErrorMessage] = useState('');
+
+  const isBusy = emailLoading || googleLoading;
+
+  // Pre-warm OTP endpoints when auth screen opens so Sign Up / Forgot Password transitions are fast
+  useEffect(() => {
+    warmUpOTPService();
+  }, []);
 
   const [resetModalVisible, setResetModalVisible] = useState(false);
   const [resetEmail, setResetEmail] = useState('');
@@ -112,8 +119,9 @@ export default function SignInScreen({ navigation }: Props) {
   };
 
   const handleContinueWithEmail = async () => {
+    if (isBusy) return;
     setErrorMessage('');
-    const trimmedEmail = email.trim();
+    const trimmedEmail = email.trim().toLowerCase();
     if (!trimmedEmail || !password) {
       setErrorMessage('Please enter both email and password.');
       return;
@@ -133,20 +141,20 @@ export default function SignInScreen({ navigation }: Props) {
       }
     }
 
-    setLoading(true);
+    setEmailLoading(true);
     try {
       if (isSignUp) {
         // Prevent signing up if already registered with Google
         const existingUser = await findUserByEmail(trimmedEmail);
         if (existingUser && existingUser.authProvider === 'google') {
-          setLoading(false);
+          setEmailLoading(false);
           setErrorMessage('This email is already registered using Google Sign-In. Please sign in using "Continue with Google".');
           return;
         }
 
         if (ENABLE_OTP) {
           await sendOTPEmailHTTP(trimmedEmail, 'signup');
-          setLoading(false);
+          setEmailLoading(false);
           navigation.navigate('EmailVerificationOTP', {
             email: trimmedEmail,
             password: password
@@ -161,26 +169,18 @@ export default function SignInScreen({ navigation }: Props) {
         if (resolveRes.status === 'error') {
           setErrorMessage(resolveRes.message || 'Unable to connect to SplitMate. Please check your connection.');
         }
-        setLoading(false);
+        setEmailLoading(false);
       } else {
-        // Check if user is registered with Google
-        const existingUser = await findUserByEmail(trimmedEmail);
-        if (existingUser && existingUser.authProvider === 'google') {
-          setLoading(false);
-          setErrorMessage('You created this account using Google Sign-In. Please use the "Continue with Google" button to sign in.');
-          return;
-        }
-
         const user = await signInWithEmail(trimmedEmail, password);
         setIsUnlocked(true);
         const resolveRes = await resolveAuthenticatedUser(user, { preventNavigation: true });
         if (resolveRes.status === 'error') {
           setErrorMessage(resolveRes.message || 'Unable to connect to SplitMate. Please check your connection.');
         }
-        setLoading(false);
+        setEmailLoading(false);
       }
     } catch (err: any) {
-      setLoading(false);
+      setEmailLoading(false);
       console.log('Firebase Auth Error:', err);
       let message = err.message || 'An error occurred during authentication.';
       if (
@@ -190,7 +190,16 @@ export default function SignInScreen({ navigation }: Props) {
       ) {
         message = 'An account with this email already exists. Please sign in instead.';
       } else if (err.code === 'auth/invalid-credential' || err.code === 'auth/user-not-found' || err.code === 'auth/wrong-password') {
-        message = 'Invalid email or password.';
+        if (!isSignUp) {
+          const existingUser = await findUserByEmail(trimmedEmail).catch(() => null);
+          if (existingUser && existingUser.authProvider === 'google') {
+            message = 'You created this account using Google Sign-In. Please use the "Continue with Google" button to sign in.';
+          } else {
+            message = 'Invalid email or password.';
+          }
+        } else {
+          message = 'Invalid email or password.';
+        }
       } else if (err.code === 'auth/weak-password') {
         message = 'Password should be at least 6 characters.';
       } else if (err.code === 'auth/invalid-email') {
@@ -201,35 +210,41 @@ export default function SignInScreen({ navigation }: Props) {
   };
 
   const handleGoogleSignIn = async () => {
+    if (isBusy) return;
     setErrorMessage('');
-    setLoading(true);
+    setGoogleLoading(true);
     try {
       console.log('[Auth-Debug 1] Google Sign-In initiated');
       const result = await signInWithGoogle();
       
       if (!result || result.status === 'cancelled') {
-        setLoading(false);
+        setGoogleLoading(false);
         return;
       }
 
       if (result.status === 'account_exists_with_different_credential') {
-        setLoading(false);
-        setErrorMessage(
-          'An account with this email was registered using Email & Password. Please sign in with your email and password.'
-        );
+        setGoogleLoading(false);
+        setLinkEmail(result.email || '');
+        setLinkPassword('');
+        setLinkError('');
+        setLinkPendingCredential(result.pendingCredential);
+        setLinkGoogleName(result.googleName);
+        setLinkGooglePhoto(result.googlePhoto);
+        setLinkModalVisible(true);
         return;
       }
 
       if (result.status === 'success') {
         console.log(`[Auth-Debug 4] Current user UID after sign-in: ${result.user.uid}, email: ${result.user.email}`);
         const userEmail = result.user.email?.toLowerCase().trim();
-        if (userEmail) {
-          // Check if this specific UID originally registered with password
+        const hasGoogleProvider = result.user.providerData.some((p) => p.providerId === 'google.com');
+        if (userEmail && !hasGoogleProvider) {
+          // Only block if user has NOT actually linked Google provider on this account
           const profile = await getUserProfileFromFirestore(result.user.uid);
           if (profile && profile.uid === result.user.uid && profile.authProvider === 'password') {
             console.log('[Auth-Debug 12] Automatic sign-out triggered: Registered with password credential');
             await signOutUser();
-            setLoading(false);
+            setGoogleLoading(false);
             setErrorMessage(
               'You registered this account using Email & Password. Please sign in using your email and password.'
             );
@@ -265,10 +280,10 @@ export default function SignInScreen({ navigation }: Props) {
             console.warn('[SignIn] Could not navigate directly to ProfileSetup (AppNavigator will render it):', navErr);
           }
         }
-        setLoading(false);
+        setGoogleLoading(false);
       }
     } catch (err: any) {
-      setLoading(false);
+      setGoogleLoading(false);
       console.log('Google Auth Error:', err);
       if (err.code === 'auth/popup-closed-by-user' || err.code === 'auth/cancelled') {
         return;
@@ -366,13 +381,23 @@ export default function SignInScreen({ navigation }: Props) {
 
             {/* Google Sign-In Button */}
             <TouchableOpacity
-              style={[styles.googleButton, { backgroundColor: colors.surfaceContainerLowest, borderColor: colors.outlineVariant }]}
+              style={[
+                styles.googleButton,
+                { backgroundColor: colors.surfaceContainerLowest, borderColor: colors.outlineVariant },
+                isBusy && { opacity: 0.7 },
+              ]}
               onPress={handleGoogleSignIn}
               activeOpacity={0.85}
-              disabled={loading}
+              disabled={isBusy}
             >
-              <GoogleLogoSvg size={20} />
-              <Text style={[styles.googleButtonText, { color: colors.onSurface }]}>Continue with Google</Text>
+              {googleLoading ? (
+                <ActivityIndicator size="small" color={colors.primary} />
+              ) : (
+                <GoogleLogoSvg size={20} />
+              )}
+              <Text style={[styles.googleButtonText, { color: colors.onSurface }]}>
+                {googleLoading ? 'Connecting with Google...' : 'Continue with Google'}
+              </Text>
             </TouchableOpacity>
 
             {/* Divider */}
@@ -393,6 +418,9 @@ export default function SignInScreen({ navigation }: Props) {
               placeholder="Enter your email"
               keyboardType="email-address"
               autoCapitalize="none"
+              autoComplete="email"
+              textContentType="emailAddress"
+              returnKeyType="next"
             />
             <OutlinedInput
               label="Password"
@@ -403,6 +431,10 @@ export default function SignInScreen({ navigation }: Props) {
               }}
               placeholder="••••••••"
               secureTextEntry
+              autoComplete={isSignUp ? 'new-password' : 'password'}
+              textContentType={isSignUp ? 'newPassword' : 'password'}
+              returnKeyType={isSignUp ? 'next' : 'done'}
+              onSubmitEditing={!isSignUp ? handleContinueWithEmail : undefined}
             />
 
             {isSignUp && password.length > 0 && (() => {
@@ -479,12 +511,21 @@ export default function SignInScreen({ navigation }: Props) {
                 }}
                 placeholder="••••••••"
                 secureTextEntry
+                autoComplete="new-password"
+                textContentType="newPassword"
+                returnKeyType="done"
+                onSubmitEditing={handleContinueWithEmail}
+                error={
+                  confirmPassword.length > 0 && confirmPassword !== password
+                    ? 'Passwords do not match'
+                    : undefined
+                }
               />
             )}
 
             {/* Primary Action Button */}
             {(() => {
-              const isSubmitDisabled = loading || !email.trim() || !password || (isSignUp && (!confirmPassword || !isPasswordValid(password) || password !== confirmPassword));
+              const isSubmitDisabled = isBusy || !email.trim() || !password || (isSignUp && !confirmPassword);
               return (
                 <TouchableOpacity
                   style={[
@@ -496,7 +537,7 @@ export default function SignInScreen({ navigation }: Props) {
                   activeOpacity={0.85}
                   disabled={isSubmitDisabled}
                 >
-                  {loading ? (
+                  {emailLoading ? (
                     <ActivityIndicator color={colors.onPrimary} size="small" />
                   ) : (
                     <Text style={[styles.primaryButtonText, { color: colors.onPrimary }]}>

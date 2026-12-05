@@ -14,7 +14,8 @@ import {
   Linking,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { MaterialIcons, Ionicons } from '@expo/vector-icons';
+import MaterialIcons from '@expo/vector-icons/MaterialIcons';
+import Ionicons from '@expo/vector-icons/Ionicons';
 import { useNavigation } from '@react-navigation/native';
 import { Colors, Spacing, Typography, BorderRadius, Shadows } from '../constants/theme';
 import { useTheme } from '../context/ThemeContext';
@@ -34,7 +35,8 @@ export default function PrivacySecurityScreen() {
   const [linkingGoogle, setLinkingGoogle] = useState(false);
 
   const currentUser = auth.currentUser;
-  const isGoogleLinked = currentUser?.providerData.some(p => p.providerId === 'google.com');
+  const isGoogleLinked = currentUser?.providerData.some(p => p.providerId === 'google.com') ?? false;
+  const hasPasswordProvider = currentUser?.providerData.some(p => p.providerId === 'password') ?? false;
 
   const handleLinkGoogle = async () => {
     if (linkingGoogle) return;
@@ -316,11 +318,11 @@ export default function PrivacySecurityScreen() {
         <Text style={[styles.sectionTitle, { color: colors.onBackground }]}>Account Control</Text>
         <View style={[styles.cardGroup, { backgroundColor: colors.surfaceContainerLowest, borderColor: colors.divider }]}>
           <TouchableOpacity
-            style={[styles.rowClickable, isGoogleLinked && { opacity: 0.6 }]}
+            style={[styles.rowClickable, !hasPasswordProvider && { opacity: 0.6 }]}
             onPress={() => {
-              if (isGoogleLinked) {
+              if (!hasPasswordProvider) {
                 dialog.showAlert(
-                  'Password Not Required',
+                  'Password Not Configured',
                   'You signed in using your Google account. Your account authentication is managed securely by Google, so password reset is disabled.'
                 );
                 return;
@@ -338,11 +340,11 @@ export default function PrivacySecurityScreen() {
             <View style={{ flex: 1 }}>
               <Text style={[styles.rowTitle, { color: colors.onSurface }]}>Change Password</Text>
               <Text style={[styles.rowSub, { color: colors.onSurfaceVariant }]}>
-                {isGoogleLinked ? 'Managed via Google (Disabled)' : 'Update your account password'}
+                {!hasPasswordProvider ? 'Managed via Google (Disabled)' : 'Update your account password'}
               </Text>
             </View>
             <MaterialIcons
-              name={isGoogleLinked ? 'lock-outline' : 'chevron-right'}
+              name={!hasPasswordProvider ? 'lock-outline' : 'chevron-right'}
               size={24}
               color={colors.onSurfaceVariant}
             />
@@ -373,11 +375,25 @@ export default function PrivacySecurityScreen() {
           <View style={styles.row}>
             <View style={{ flex: 1, paddingRight: Spacing.md }}>
               <Text style={[styles.rowTitle, { color: colors.onSurface }]}>Email & Password</Text>
-              <Text style={[styles.rowSub, { color: colors.onSurfaceVariant }]}>{currentUser?.email || 'Not configured'}</Text>
+              <Text style={[styles.rowSub, { color: colors.onSurfaceVariant }]}>
+                {hasPasswordProvider ? (currentUser?.email || 'Configured') : 'Signed in via Google only'}
+              </Text>
             </View>
             <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-              <MaterialIcons name="check-circle" size={18} color={colors.primary} />
-              <Text style={{ fontSize: 13, fontWeight: '600', color: colors.primary }}>Connected</Text>
+              <MaterialIcons
+                name={hasPasswordProvider ? 'check-circle' : 'info-outline'}
+                size={18}
+                color={hasPasswordProvider ? colors.primary : colors.onSurfaceVariant}
+              />
+              <Text
+                style={{
+                  fontSize: 13,
+                  fontWeight: '600',
+                  color: hasPasswordProvider ? colors.primary : colors.onSurfaceVariant,
+                }}
+              >
+                {hasPasswordProvider ? 'Connected' : 'Not linked'}
+              </Text>
             </View>
           </View>
 

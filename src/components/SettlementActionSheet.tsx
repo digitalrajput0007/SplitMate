@@ -8,7 +8,8 @@ import {
   ActivityIndicator,
   Linking,
 } from 'react-native';
-import { MaterialIcons, Ionicons } from '@expo/vector-icons';
+import MaterialIcons from '@expo/vector-icons/MaterialIcons';
+import Ionicons from '@expo/vector-icons/Ionicons';
 import QRCode from 'react-native-qrcode-svg';
 import { M3BottomSheet } from './M3BottomSheet';
 import { Spacing, BorderRadius, Typography } from '../theme';

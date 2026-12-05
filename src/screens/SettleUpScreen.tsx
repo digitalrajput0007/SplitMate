@@ -10,7 +10,8 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { NativeStackScreenProps } from '@react-navigation/native-stack';
-import { MaterialIcons, Ionicons } from '@expo/vector-icons';
+import MaterialIcons from '@expo/vector-icons/MaterialIcons';
+import Ionicons from '@expo/vector-icons/Ionicons';
 import { RootStackParamList } from '../navigation/types';
 import { Colors, Spacing, BorderRadius, Typography, Shadows } from '../theme';
 import { auth, db } from '../config/firebase';
@@ -24,6 +25,7 @@ import {
   rejectSettlementInFirestore,
   subscribeToGroupDetail,
   subscribeToUserProfile,
+  getEffectiveSplitDetails,
   sendPaymentReminder,
   canSendReminder,
   ExpenseData,
@@ -47,6 +49,7 @@ import {
   getExpenseBillingMonth,
   formatBillingMonthLabel,
   getCurrentBillingMonth,
+  parseFirestoreDate,
 } from '../utils/dateUtils';
 
 type Props = NativeStackScreenProps<RootStackParamList, 'SettleUp'>;
@@ -57,7 +60,7 @@ export default function SettleUpScreen({ navigation, route }: Props) {
   const currentUser = auth.currentUser;
   const currentUid = currentUser?.uid || 'user_current';
 
-  const groupId = route.params?.groupId || 'goa_trip';
+  const groupId = route.params?.groupId || '';
   const billingMonth = route.params?.billingMonth;
 
   const [group, setGroup] = useState<GroupData | null>(null);
@@ -72,7 +75,10 @@ export default function SettleUpScreen({ navigation, route }: Props) {
   const groupOwnerRef = useRef<string | null>(null);
 
   useEffect(() => {
-    if (!groupId) return;
+    if (!groupId) {
+      setLoading(false);
+      return;
+    }
 
     // 1. Subscribe to Group Detail (for Photo and Name)
     const unsubGroup = subscribeToGroupDetail(groupId, (data) => {
@@ -167,7 +173,18 @@ export default function SettleUpScreen({ navigation, route }: Props) {
     (acc, e) => acc + (getEffectivePayers(e)[currentUid] || 0),
     0
   );
-  const userTotalShare = filteredExpenses.reduce((acc, e) => acc + (e.splitDetails?.[currentUid] || 0), 0);
+  const userTotalShare = filteredExpenses.reduce((acc, e) => {
+    const joinedAt = group?.membersJoinedAt?.[currentUid];
+    const includeExisting = group?.memberExistingExpensesPreference?.[currentUid] ?? true;
+    if (!includeExisting && joinedAt) {
+      const expTime = e.createdAt?.seconds
+        ? e.createdAt.seconds * 1000
+        : parseFirestoreDate(e.createdAt, e.date).getTime();
+      if (expTime < joinedAt) return acc;
+    }
+    const effectiveSplits = getEffectiveSplitDetails(e, group || undefined);
+    return acc + (Number(effectiveSplits[currentUid]) || 0);
+  }, 0);
 
   const userReceived = filteredSettlements
     .filter((s) => s.toUserId === currentUid && (s.status === 'completed' || !s.status))

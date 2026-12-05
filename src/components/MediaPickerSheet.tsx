@@ -1,6 +1,6 @@
 import React from 'react';
 import { View, Text, StyleSheet, TouchableOpacity } from 'react-native';
-import { MaterialIcons } from '@expo/vector-icons';
+import MaterialIcons from '@expo/vector-icons/MaterialIcons';
 import { M3BottomSheet } from './M3BottomSheet';
 import { Typography, Spacing } from '../constants/theme';
 import { useTheme } from '../context/ThemeContext';

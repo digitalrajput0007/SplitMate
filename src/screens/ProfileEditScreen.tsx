@@ -13,7 +13,7 @@ import {
 } from 'react-native';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { NativeStackScreenProps } from '@react-navigation/native-stack';
-import { MaterialIcons } from '@expo/vector-icons';
+import MaterialIcons from '@expo/vector-icons/MaterialIcons';
 import { RootStackParamList } from '../navigation/types';
 import { Colors, Spacing, BorderRadius, Typography, Shadows } from '../theme';
 import { OutlinedInput } from '../components/OutlinedInput';
@@ -36,7 +36,6 @@ export default function ProfileEditScreen({ navigation }: Props) {
   const [name, setName] = useState(currentUser?.displayName || '');
   const [email, setEmail] = useState(currentUser?.email || '');
   const [mobile, setMobile] = useState('');
-  const [dob, setDob] = useState('15-08-1995');
   const [photoUrl, setPhotoUrl] = useState(currentUser?.photoURL || '');
   const [photoThumbnailUrl, setPhotoThumbnailUrl] = useState('');
   const [photoMetadata, setPhotoMetadata] = useState<any>(null);
@@ -79,7 +78,6 @@ export default function ProfileEditScreen({ navigation }: Props) {
           if (data.photoUrl !== undefined) setPhotoUrl(data.photoUrl);
           if (data.photoThumbnailUrl !== undefined) setPhotoThumbnailUrl(data.photoThumbnailUrl);
           if (data.mobile !== undefined) setMobile(data.mobile);
-          if (data.dob !== undefined) setDob(data.dob);
         }
       })
       .catch((e) => console.log('Error fetching user profile:', e));
@@ -92,25 +90,36 @@ export default function ProfileEditScreen({ navigation }: Props) {
       return;
     }
 
-    if (!/^[A-Za-z]+(?:\s[A-Za-z]+)*$/.test(trimmedName)) {
+    if (!/^[\p{L}\s.'-]+$/u.test(trimmedName) || !/\p{L}/u.test(trimmedName)) {
       dialog.showWarning(
         'Invalid Name',
-        'Name can only contain letters and spaces. Numbers, dots, and special characters are not allowed.'
+        'Name should contain letters and can include spaces, periods, hyphens, or apostrophes.'
       );
       return;
+    }
+
+    const trimmedMobile = mobile.trim();
+    if (trimmedMobile) {
+      const mobileDigits = trimmedMobile.replace(/[^0-9]/g, '');
+      if (mobileDigits.length < 10 || mobileDigits.length > 15) {
+        dialog.showWarning(
+          'Invalid Mobile Number',
+          'Please enter a valid 10–15 digit mobile number or leave it blank.'
+        );
+        return;
+      }
     }
 
     setSaving(true);
     try {
       if (currentUser) {
         // Update Auth and Firestore
-        await updateUserProfile(name, photoUrl);
+        await updateUserProfile(trimmedName, photoUrl);
         await saveUserProfileToFirestore({
           uid: currentUser.uid,
-          name,
+          name: trimmedName,
           email,
-          mobile,
-          dob,
+          mobile: trimmedMobile,
           photoUrl,
           photoThumbnailUrl,
           photoMetadata,
@@ -126,11 +135,6 @@ export default function ProfileEditScreen({ navigation }: Props) {
     } finally {
       setSaving(false);
     }
-  };
-
-  const handleRemovePhoto = () => {
-    setPhotoUrl('');
-    setPhotoThumbnailUrl('');
   };
 
   const getInitials = (userName: string) => {
@@ -188,7 +192,7 @@ export default function ProfileEditScreen({ navigation }: Props) {
             </TouchableOpacity>
 
             {photoUrl ? (
-              <TouchableOpacity onPress={handleRemovePhoto} style={{ marginTop: 8 }} disabled={isUploading}>
+              <TouchableOpacity onPress={removeMedia} style={{ marginTop: 8 }} disabled={isUploading}>
                 <Text style={[styles.avatarHint, { color: isUploading ? colors.outline : colors.error }]}>Remove Photo</Text>
               </TouchableOpacity>
             ) : null}

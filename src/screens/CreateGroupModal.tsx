@@ -17,7 +17,7 @@ import {
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { NativeStackScreenProps } from '@react-navigation/native-stack';
 import { useFocusEffect } from '@react-navigation/native';
-import { MaterialIcons } from '@expo/vector-icons';
+import MaterialIcons from '@expo/vector-icons/MaterialIcons';
 import DateTimePicker from '@react-native-community/datetimepicker';
 import * as Contacts from 'expo-contacts';
 import { RootStackParamList } from '../navigation/types';
@@ -37,11 +37,12 @@ import { useMediaManager } from '../hooks/useMediaManager';
 import { MediaPickerSheet } from '../components/MediaPickerSheet';
 import { SmartImage } from '../components/SmartImage';
 import { showInterstitialAd } from '../services/adMobService';
-import { triggerSuccessHaptic } from '../utils/haptics';
+import { triggerSuccessHaptic, triggerLightHaptic } from '../utils/haptics';
+import { CustomGroupTypeModal, useCustomGroupTypes } from '../components/CustomGroupTypeModal';
 
 type Props = NativeStackScreenProps<RootStackParamList, 'CreateGroup'>;
 
-export type GroupTypeOption = 'Trip' | 'Family' | 'Couple' | 'Flatmate' | 'Other';
+export type GroupTypeOption = string;
 
 interface ContactItem {
   id: string;
@@ -85,6 +86,37 @@ export default function CreateGroupModal({ navigation }: Props) {
   const [groupPhotoMetadata, setGroupPhotoMetadata] = useState<any>(null);
   const [groupName, setGroupName] = useState('');
   const [groupType, setGroupType] = useState<GroupTypeOption>('Trip');
+  const [showCustomGroupTypeModal, setShowCustomGroupTypeModal] = useState(false);
+
+  const { customGroupTypes, addCustomGroupType, removeCustomGroupType } = useCustomGroupTypes(currentUser?.uid);
+
+  const allGroupTypeOptions = React.useMemo(() => {
+    const base = [...GROUP_TYPES];
+    const seen = new Set(base.map((t) => t.id.toLowerCase()));
+    customGroupTypes.forEach((custom) => {
+      const cleaned = custom.trim();
+      if (cleaned && !seen.has(cleaned.toLowerCase())) {
+        seen.add(cleaned.toLowerCase());
+        base.push({ id: cleaned, label: cleaned, icon: 'label' });
+      }
+    });
+    return base;
+  }, [customGroupTypes]);
+
+  const customTypeSet = React.useMemo(() => new Set(customGroupTypes), [customGroupTypes]);
+
+  const handleLongPressCustomType = (typeId: string) => {
+    if (!customTypeSet.has(typeId)) return;
+    dialog.showConfirm(
+      'Remove Group Type',
+      `Remove "${typeId}" from your saved custom group types?`,
+      async () => {
+        await removeCustomGroupType(typeId);
+        if (groupType === typeId) setGroupType('Other');
+      },
+      { confirmText: 'Remove', destructive: true }
+    );
+  };
 
   const {
     isUploading,
@@ -712,7 +744,7 @@ export default function CreateGroupModal({ navigation }: Props) {
         <View style={styles.inputGroup}>
           <Text style={[styles.inputLabel, { color: colors.onSurfaceVariant }]}>Group type</Text>
           <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.singleRowTypeContainer}>
-            {GROUP_TYPES.map((t) => {
+            {allGroupTypeOptions.map((t) => {
               const isSelected = groupType === t.id;
               return (
                 <TouchableOpacity
@@ -721,7 +753,12 @@ export default function CreateGroupModal({ navigation }: Props) {
                     styles.singleRowTypeBtn,
                     { backgroundColor: isSelected ? colors.primary : colors.surfaceContainerLowest, borderColor: isSelected ? colors.primary : colors.outlineVariant, borderWidth: isSelected ? 0 : 1 },
                   ]}
-                  onPress={() => setGroupType(t.id)}
+                  onPress={() => {
+                    triggerLightHaptic();
+                    setGroupType(t.id);
+                  }}
+                  onLongPress={customTypeSet.has(t.id) ? () => handleLongPressCustomType(t.id) : undefined}
+                  delayLongPress={400}
                   activeOpacity={0.8}
                 >
                   <MaterialIcons
@@ -736,6 +773,27 @@ export default function CreateGroupModal({ navigation }: Props) {
                 </TouchableOpacity>
               );
             })}
+            <TouchableOpacity
+              style={[
+                styles.singleRowTypeBtn,
+                {
+                  backgroundColor: colors.surfaceContainerLow,
+                  borderColor: colors.primary,
+                  borderWidth: 1,
+                  borderStyle: 'dashed',
+                },
+              ]}
+              onPress={() => {
+                triggerLightHaptic();
+                setShowCustomGroupTypeModal(true);
+              }}
+              activeOpacity={0.8}
+            >
+              <MaterialIcons name="add" size={18} color={colors.primary} style={{ marginRight: 4 }} />
+              <Text style={[styles.singleRowTypeLabel, { color: colors.primary, fontWeight: '700' }]}>
+                Custom
+              </Text>
+            </TouchableOpacity>
           </ScrollView>
         </View>
 
@@ -984,6 +1042,14 @@ export default function CreateGroupModal({ navigation }: Props) {
         onGallery={pickFromGallery}
         onFiles={browseFiles}
         onRemove={groupPhoto ? () => { setGroupPhoto(null); setGroupPhotoThumb(null); } : undefined}
+      />
+
+      <CustomGroupTypeModal
+        visible={showCustomGroupTypeModal}
+        existingTypes={allGroupTypeOptions.map((t) => t.id)}
+        onClose={() => setShowCustomGroupTypeModal(false)}
+        onSelectType={(typeName) => setGroupType(typeName)}
+        onSaveNewType={addCustomGroupType}
       />
     </SafeAreaView>
   );
